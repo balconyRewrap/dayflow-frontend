@@ -39,7 +39,7 @@ adb devices
 | ID | Задача | Статус | Результат / блокер |
 |---|---|---|---|
 | M00 | Допуск к Stage 2 | на ревью | Владелец принял готовность локального backend и разрешил начать Android-разработку. [Свидетельства M00](#проверка-m00) |
-| M01 | Expo, TypeScript и CI | доступна | Допуск к разработке подтверждён владельцем. |
+| M01 | Expo, TypeScript и CI | на ревью | Ветка `feat/m01-expo-bootstrap`. Каркас приложения на Expo SDK 58. Основной агент настроил проект, `routine_development` (`gpt-6-luna`, high) подготовил CI и тест стартового маршрута. Локально прошли lint, TypeScript, тест стартового маршрута (1 из 1) и экспорт Android-бандла. Чистая установка, сборка debug и запуск на эмуляторе проверяются. |
 | M02 | API, аккаунт и сессия | ожидает | Зависит от M01. |
 | M03 | Задачи и ввод параметров дня | ожидает | Зависит от M02. |
 | M04 | Сегодня, утренний обзор и риски | ожидает | Зависит от M03. |
@@ -71,4 +71,21 @@ if (($schema -join "`n") -cne ($snapshot -join "`n")) {
     throw 'The server schema differs from openapi.yaml'
 }
 'Ready; OpenAPI matches the repository snapshot'
+```
+
+### Запуск Android-приложения
+
+Для локальной сборки нужны Node.js 24 LTS, JDK 17, Android SDK 37 и запущенный эмулятор или подключённое устройство. Укажи каталог SDK в `ANDROID_HOME` и добавь его `platform-tools` в `PATH`.
+
+```powershell
+npm ci
+npm run android
+```
+
+После установки debug-сборки `npm start` запускает Metro для следующего сеанса разработки. GitHub Actions запускает те же проверки, что доступны локально.
+
+```powershell
+npm run lint
+npm run typecheck
+npm test -- --ci --runInBand
 ```

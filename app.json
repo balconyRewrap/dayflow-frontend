@@ -1,0 +1,13 @@
+{
+  "expo": {
+    "name": "DayFlow",
+    "slug": "dayflow-android",
+    "scheme": "dayflow",
+    "version": "0.1.0",
+    "platforms": ["android"],
+    "android": {
+      "package": "com.dayflow.android"
+    },
+    "plugins": ["expo-router"]
+  }
+}
