@@ -39,8 +39,8 @@ adb devices
 | ID | Задача | Статус | Результат / блокер |
 |---|---|---|---|
 | M00 | Допуск к Stage 2 | на ревью | Владелец принял готовность локального backend и разрешил начать Android-разработку. [Свидетельства M00](#проверка-m00) |
-| M01 | Expo, TypeScript и CI | на ревью | Ветка `feat/m01-expo-bootstrap`. Каркас приложения на Expo SDK 58. Основной агент настроил проект, `routine_development` (`gpt-6-luna`, high) подготовил CI и тест стартового маршрута. Локально прошли lint, TypeScript, тест стартового маршрута (1 из 1) и экспорт Android-бандла. Чистая установка и проверки прошли в CI. Сборка debug и запуск на эмуляторе проверяются. [PR Android #2](https://github.com/balconyRewrap/dayflow-frontend/pull/2) · [CI push](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46930691198) |
-| M02 | API, аккаунт и сессия | ожидает | Зависит от M01. |
+| M01 | Expo, TypeScript и CI | на ревью | Ветка `feat/m01-expo-bootstrap`. Каркас приложения на Expo SDK 58. Основной агент настроил проект, `routine_development` (`gpt-6-luna`, high) подготовил CI и тест стартового маршрута. Локально прошли lint, TypeScript, тест стартового маршрута (1 из 1) и экспорт Android-бандла. Чистая установка и проверки прошли на Windows и в CI. Debug APK собран и запущен на эмуляторе Android 17 (API 37). [Проверка M01](#проверка-m01). [PR Android #2](https://github.com/balconyRewrap/dayflow-frontend/pull/2) · [CI push](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46932068306) |
+| M02 | API, аккаунт и сессия | заблокирована | Требуются ревью и слияние [PR Android #2](https://github.com/balconyRewrap/dayflow-frontend/pull/2). Контракт регистрации, ротации refresh и выхода проверил `complex_development` (`gpt-6.2-sol`, high по конфигурации роли). |
 | M03 | Задачи и ввод параметров дня | ожидает | Зависит от M02. |
 | M04 | Сегодня, утренний обзор и риски | ожидает | Зависит от M03. |
 | M05 | Предпросмотр, альтернативы и подтверждение | ожидает | Зависит от M04. |
@@ -75,7 +75,7 @@ if (($schema -join "`n") -cne ($snapshot -join "`n")) {
 
 ### Запуск Android-приложения
 
-Для локальной сборки нужны Node.js 24 LTS, JDK 17, Android SDK 37 и запущенный эмулятор или подключённое устройство. Укажи каталог SDK в `ANDROID_HOME` и добавь его `platform-tools` в `PATH`.
+Для локальной сборки нужны Node.js 24 LTS, JDK 17, Android SDK 37 и запущенный эмулятор или подключённое устройство. Укажи каталог SDK в `ANDROID_HOME` и добавь его `platform-tools` в `PATH`. Для сборки на Windows используй короткий путь без пробелов, например `D:\df`. [Сборка Reanimated на Windows](https://docs.swmansion.com/react-native-reanimated/docs/guides/building-on-windows/)
 
 ```powershell
 npm ci
@@ -89,3 +89,9 @@ npm run lint
 npm run typecheck
 npm test -- --ci --runInBand
 ```
+
+### Проверка M01
+
+- Автоматические проверки. На Windows с Node.js 24.23.0 прошли `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --ci --runInBand` (1 из 1). Android-бандл проверен командой `npx expo export --platform android`. Linux runner повторил чистую установку, lint, TypeScript и Jest. [CI](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46932068306)
+- Нативная проверка из свежего checkout коммита `231b357` в `D:\df`. `npm ci` и `npm run android -- --no-install --no-bundler --device emulator-5554` собрали и установили `android/app/build/outputs/apk/debug/app-debug.apk`. На `DayFlow_API_37` (`sdk_gphone64_x86_64`, Android 17, API 37) инструмент `adb shell uiautomator dump` подтвердил заголовок `DayFlow` в `com.dayflow.android`. Для этого запуска Metro слушал `localhost:8081`, а приложение получило разрешение на локальную сеть и подключилось через `10.0.2.2:8081`.
+- Диагностика. `complex_development` (`gpt-6.2-sol`, high по конфигурации роли) подтвердил, что Ninja 1.10.2 не создавал каталог Reanimated с путём в 260 символов. Сборка из короткого пути прошла. `critical_review` (`gpt-6.2-astra`) выявил, что Android 17 блокировал доступ debug-приложения к Metro до выдачи `ACCESS_LOCAL_NETWORK`.
