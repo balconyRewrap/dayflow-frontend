@@ -7,6 +7,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/provider';
 import type { Session } from '../auth/session';
+import { StudyHome } from '../study/StudyHome';
 
 export default function HomeScreen() {
   const session = useSession();
@@ -62,12 +63,7 @@ function AccountScreen({ session }: { session: Session }) {
         </>
       );
     case 'signedIn':
-      return (
-        <>
-          <Text style={styles.description}>Signed in as {state.account.email}</Text>
-          <Action label="Sign out" onPress={() => void session.signOut()} />
-        </>
-      );
+      return <StudyHome key={state.account.id} account={state.account} session={session} />;
     case 'signedOut':
       return <AccountForm session={session} expired={state.expired} />;
   }
