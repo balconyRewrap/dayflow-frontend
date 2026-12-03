@@ -1,12 +1,16 @@
+import { fetch as expoFetch, type FetchRequestInit } from 'expo/fetch';
+
 import { createAccountApi } from '../src/api/account';
 import { apiOrigin, createApiClient } from '../src/api/client';
 
-function response(status: number, body?: unknown): Response {
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+
+function response(status: number, body?: unknown) {
   return {
     status,
     ok: status >= 200 && status < 300,
     json: async () => body,
-  } as Response;
+  };
 }
 
 it('accepts a configured HTTPS origin and allows local HTTP in development only', () => {
@@ -20,7 +24,7 @@ it('accepts a configured HTTPS origin and allows local HTTP in development only'
 });
 
 it('sends refresh without a bearer header and accepts the empty authenticated logout response', async () => {
-  const fetcher = jest.fn(async (_url: string, _init: RequestInit) => response(204));
+  const fetcher = jest.fn(async (_url: string, _init: FetchRequestInit) => response(204));
   fetcher.mockResolvedValueOnce(response(200, { access: 'current-access', refresh: 'current-refresh' }));
   const account = createAccountApi(createApiClient('https://dayflow.example.test', fetcher));
 
@@ -37,12 +41,27 @@ it('sends refresh without a bearer header and accepts the empty authenticated lo
     expect.objectContaining({
       body: '{"refresh":"current-refresh"}',
       headers: expect.objectContaining({ Authorization: 'Bearer current-access' }),
+      redirect: 'error',
     }),
   ]);
 });
 
+it('uses native Expo fetch with redirects disabled for a credential-bearing login', async () => {
+  jest.mocked(expoFetch).mockRejectedValueOnce(new Error('Redirect is not allowed'));
+  const account = createAccountApi(createApiClient('https://dayflow.example.test'));
+
+  await expect(account.login({ email: 'person@example.test', password: 'a-password' },
+    new AbortController().signal)).rejects.toMatchObject({ kind: 'network' });
+
+  expect(expoFetch).toHaveBeenCalledTimes(1);
+  expect(expoFetch).toHaveBeenCalledWith(
+    'https://dayflow.example.test/api/v1/auth/login',
+    expect.objectContaining({ method: 'POST', redirect: 'error', credentials: 'omit' }),
+  );
+});
+
 it('identifies validation fields without copying raw server messages into the error', async () => {
-  const fetcher = jest.fn(async (_url: string, _init: RequestInit) => response(400, {
+  const fetcher = jest.fn(async (_url: string, _init: FetchRequestInit) => response(400, {
     code: 'invalid_input',
     message: 'secret from server',
     field_errors: { password: ['secret from server'] },

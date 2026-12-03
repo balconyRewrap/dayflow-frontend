@@ -121,6 +121,12 @@ export class Session {
 
   private async restoreScoped(scope: AbortController): Promise<void> {
     try {
+      const pendingLogout = await this.runStorage(async () => this.storage.hasPendingLogout());
+      this.assertCurrent(scope);
+      if (pendingLogout) {
+        await this.forgetSession(false);
+        return;
+      }
       if (!this.pair) {
         const refresh = await this.runStorage(() => this.storage.read());
         this.assertCurrent(scope);
@@ -229,6 +235,12 @@ export class Session {
   }
 
   private async clearStorage(): Promise<void> {
+    // Record logout before waiting for any secure write already in progress.
+    try {
+      this.storage.markLogoutPending();
+    } catch {
+      // Secure erase can still complete when the independent marker cannot be written.
+    }
     this.publish({ status: 'clearing' });
     try {
       await this.runStorage(() => this.storage.clear());

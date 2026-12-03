@@ -1,3 +1,5 @@
+import { fetch as expoFetch, type FetchRequestInit } from 'expo/fetch';
+
 export class ApiError extends Error {
   constructor(
     readonly kind: 'network' | 'http' | 'protocol' | 'canceled',
@@ -17,6 +19,7 @@ export type ApiOperation<T> = {
 };
 
 type RequestContext = { access?: string; signal?: AbortSignal };
+type Transport = (url: string, init: FetchRequestInit) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>;
 
 export interface ApiClient {
   request<T>(operation: ApiOperation<T>, context?: RequestContext): Promise<T>;
@@ -44,7 +47,7 @@ export function apiOrigin(value: string | undefined, debug: boolean): string | n
 
 export function createApiClient(
   origin: string,
-  fetcher: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  fetcher: Transport = expoFetch,
 ): ApiClient {
   return {
     async request({ path, method = 'GET', body, decode }, { access, signal } = {}) {
@@ -71,6 +74,8 @@ export function createApiClient(
           headers,
           body: body === undefined ? undefined : JSON.stringify(body),
           signal: controller.signal,
+          credentials: 'omit',
+          redirect: 'error',
         });
         if (controller.signal.aborted) throw new ApiError('network');
         if (response.status === 204) return decode(undefined);

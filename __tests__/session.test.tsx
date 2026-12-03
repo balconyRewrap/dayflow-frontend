@@ -18,10 +18,13 @@ function deferred<T>() {
 
 function secureStorage(initial: string | null = null) {
   let value = initial;
+  let pendingLogout = false;
   return {
+    hasPendingLogout: jest.fn(() => pendingLogout),
+    markLogoutPending: jest.fn(() => { pendingLogout = true; }),
     read: jest.fn(async () => value),
     write: jest.fn(async (refresh: string) => { value = refresh; }),
-    clear: jest.fn(async () => { value = null; }),
+    clear: jest.fn(async () => { value = null; pendingLogout = false; }),
   };
 }
 
@@ -220,6 +223,8 @@ it('erases a rotation write already in flight before allowing a different sign-i
   await writeStarted.promise;
   const signOut = session.signOut();
   expect(session.getSnapshot().status).toBe('clearing');
+  expect(storage.hasPendingLogout()).toBe(true);
+  expect(storage.clear).not.toHaveBeenCalled();
   await expect(session.signIn(bob)).rejects.toMatchObject({ kind: 'canceled' });
   releaseWrite.resolve();
   await signOut;
@@ -228,18 +233,52 @@ it('erases a rotation write already in flight before allowing a different sign-i
   expect(send).toHaveBeenCalledTimes(1);
 });
 
-it('keeps private data hidden and offers retry if secure erase fails', async () => {
+it('keeps private data hidden after restarting with an unfinished offline logout', async () => {
+  const storage = secureStorage();
+  const first = harness(storage);
+  await first.session.restore();
+  await first.session.signIn(alice);
+  first.accountApi.logout.mockRejectedValueOnce(new ApiError('network'));
+  storage.clear.mockRejectedValueOnce(new Error('Keystore unavailable'))
+    .mockRejectedValueOnce(new Error('Keystore still unavailable'));
+
+  await first.session.signOut();
+  expect(first.session.getSnapshot()).toEqual({ status: 'cleanupFailed' });
+  expect(await storage.read()).toBe(alicePair.refresh);
+  expect(storage.hasPendingLogout()).toBe(true);
+  expect(first.accountApi.logout).toHaveBeenCalledWith(alicePair);
+
+  const afterRestart = harness(storage);
+  storage.read.mockClear();
+  await afterRestart.session.restore();
+  expect(afterRestart.session.getSnapshot()).toEqual({ status: 'cleanupFailed' });
+  expect(storage.read).not.toHaveBeenCalled();
+  expect(afterRestart.accountApi.refresh).not.toHaveBeenCalled();
+  expect(afterRestart.accountApi.me).not.toHaveBeenCalled();
+  await expect(afterRestart.session.signIn(bob)).rejects.toMatchObject({ kind: 'canceled' });
+
+  await afterRestart.session.retryCleanup();
+  expect(afterRestart.session.getSnapshot().status).toBe('signedOut');
+  expect(storage.hasPendingLogout()).toBe(false);
+  expect(await storage.read()).toBeNull();
+  await afterRestart.session.signIn(bob);
+  expect(afterRestart.session.getSnapshot()).toMatchObject({ status: 'signedIn', account: { email: bob.email } });
+});
+
+it('attempts secure erase when the logout marker fails and reports unresolved cleanup', async () => {
   const storage = secureStorage();
   const { session } = harness(storage);
   await session.restore();
   await session.signIn(alice);
+  storage.markLogoutPending.mockImplementation(() => { throw new Error('Documents unavailable'); });
   storage.clear.mockRejectedValueOnce(new Error('Keystore unavailable'));
 
   await session.signOut();
-  expect(session.getSnapshot()).toEqual({ status: 'cleanupFailed' });
-  await expect(session.signIn(bob)).rejects.toMatchObject({ kind: 'canceled' });
+  expect(storage.clear).toHaveBeenCalledTimes(1);
+  expect(session.getSnapshot().status).toBe('cleanupFailed');
 
   await session.retryCleanup();
+  expect(storage.clear).toHaveBeenCalledTimes(2);
   expect(session.getSnapshot().status).toBe('signedOut');
   expect(await storage.read()).toBeNull();
 });
