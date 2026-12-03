@@ -358,21 +358,23 @@ function TaskEditor({
   return (
     <StudyPage title={task ? 'Edit task' : 'New task'}>
       <StudyButton label="Cancel" secondary onPress={onCancel} disabled={busy} />
-      <StudyField label="Title" value={title} onChangeText={setTitle} maxLength={200} />
+      <StudyField label="Title" value={title} onChangeText={setTitle} maxLength={200} editable={!busy} />
       <StudyField
         label="Description"
         value={description}
         onChangeText={setDescription}
         multiline
         maxLength={4000}
+        editable={!busy}
       />
-      <StudyField label="Subject" value={subject} onChangeText={setSubject} maxLength={120} />
+      <StudyField label="Subject" value={subject} onChangeText={setSubject} maxLength={120} editable={!busy} />
       <StudyField
         label="Activity type"
         value={activityType}
         onChangeText={setActivityType}
         maxLength={60}
         placeholder="Other"
+        editable={!busy}
       />
       <StudyChoice label="Priority" options={priorities} value={priority} onChange={setPriority} disabled={busy} />
       <StudyChoice label="Cognitive load" options={loads} value={load} onChange={setLoad} disabled={busy} />
@@ -381,24 +383,28 @@ function TaskEditor({
         value={estimate}
         onChangeText={setEstimate}
         keyboardType="number-pad"
+        editable={!busy}
       />
       <StudyField
         label="Remaining minutes (optional)"
         value={remaining}
         onChangeText={setRemaining}
         keyboardType="number-pad"
+        editable={!busy}
       />
       <StudyField
         label="Deadline date (YYYY-MM-DD, optional)"
         value={deadlineDate}
         onChangeText={setDeadlineDate}
         placeholder="2026-12-03"
+        editable={!busy}
       />
       <StudyField
         label="Deadline time (HH:mm, optional)"
         value={deadlineTime}
         onChangeText={setDeadlineTime}
         placeholder="17:30"
+        editable={!busy}
       />
       <StudyChoice
         label="Long task can be split"

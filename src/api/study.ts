@@ -1,5 +1,6 @@
 import { ApiError, isRecord, type ApiClient } from './client';
 import { isCalendarDate } from '../lib/datetime';
+import { isValidTimeZone } from './account';
 
 export type StudyStatus = 'pending' | 'in_progress' | 'completed' | 'archived';
 export type StudyPriority = 'low' | 'normal' | 'high';
@@ -75,25 +76,28 @@ function isInstant(value: unknown): value is string {
     isCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
 }
 
-function isTimeZone(value: unknown): value is string {
-  if (typeof value !== 'string' || !value) return false;
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: value });
-    return true;
-  } catch {
-    return false;
-  }
+function isEnumValue(value: unknown, choices: readonly string[]): boolean {
+  return typeof value === 'string' && choices.includes(value);
+}
+
+function isTaskId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+}
+
+function taskPath(id: string): `/tasks/${string}` {
+  if (!isTaskId(id)) return protocolError();
+  return `/tasks/${id}`;
 }
 
 function decodeStudyTask(value: unknown): StudyTask {
   const optionalStrings = ['description', 'subject', 'activity_type', 'created_at', 'updated_at'];
   if (
-    !isRecord(value) || typeof value.id !== 'string' || typeof value.title !== 'string' ||
-    !['pending', 'in_progress', 'completed', 'archived'].includes(String(value.status)) ||
+    !isRecord(value) || !isTaskId(value.id) || typeof value.title !== 'string' ||
+    !isEnumValue(value.status, ['pending', 'in_progress', 'completed', 'archived']) ||
     !Number.isInteger(value.original_estimate_minutes) ||
     !Number.isInteger(value.estimate_minutes) ||
-    (value.priority !== undefined && !['low', 'normal', 'high'].includes(String(value.priority))) ||
-    (value.load !== undefined && !['low', 'medium', 'high'].includes(String(value.load))) ||
+    (value.priority !== undefined && !isEnumValue(value.priority, ['low', 'normal', 'high'])) ||
+    (value.load !== undefined && !isEnumValue(value.load, ['low', 'medium', 'high'])) ||
     (value.remaining_minutes !== undefined && value.remaining_minutes !== null &&
       !Number.isInteger(value.remaining_minutes)) ||
     (value.deadline !== undefined && value.deadline !== null && !isInstant(value.deadline)) ||
@@ -135,7 +139,7 @@ function decodeWindow(value: unknown): TimeWindow {
 function decodeAvailability(value: unknown, date: string): Availability {
   if (
     !isRecord(value) || value.date !== date ||
-    !isTimeZone(value.timezone) ||
+    !isValidTimeZone(value.timezone) ||
     typeof value.confirmed !== 'boolean' || !Array.isArray(value.free) ||
     !Array.isArray(value.effective) ||
     !(value.busy === undefined || Array.isArray(value.busy))
@@ -156,7 +160,7 @@ function decodeAvailability(value: unknown, date: string): Availability {
 function decodeCheckIn(value: unknown, date: string): DailyCheckIn {
   if (
     !isRecord(value) || value.day !== date ||
-    !['low', 'normal', 'high'].includes(String(value.energy)) ||
+    !isEnumValue(value.energy, ['low', 'normal', 'high']) ||
     !Number.isInteger(value.high_focus_minutes) ||
     !(value.note === undefined || typeof value.note === 'string')
   ) {
@@ -184,17 +188,17 @@ export function createStudyApi(client: ApiClient) {
     createTask: (body: TaskFields) => client.request({
       path: '/tasks', method: 'POST', body, decode: decodeStudyTask,
     }),
-    updateTask: (id: string, body: Partial<TaskFields>) => client.request({
-      path: `/tasks/${id}`, method: 'PATCH', body, decode: decodeStudyTask,
+    updateTask: async (id: string, body: Partial<TaskFields>) => client.request({
+      path: taskPath(id), method: 'PATCH', body, decode: decodeStudyTask,
     }),
-    completeTask: (id: string) => client.request({
-      path: `/tasks/${id}/complete`, method: 'POST', decode: decodeStudyTask,
+    completeTask: async (id: string) => client.request({
+      path: `${taskPath(id)}/complete`, method: 'POST', decode: decodeStudyTask,
     }),
-    archiveTask: (id: string) => client.request({
-      path: `/tasks/${id}/archive`, method: 'POST', decode: decodeStudyTask,
+    archiveTask: async (id: string) => client.request({
+      path: `${taskPath(id)}/archive`, method: 'POST', decode: decodeStudyTask,
     }),
-    reopenTask: (id: string) => client.request({
-      path: `/tasks/${id}/reopen`, method: 'POST', decode: decodeStudyTask,
+    reopenTask: async (id: string) => client.request({
+      path: `${taskPath(id)}/reopen`, method: 'POST', decode: decodeStudyTask,
     }),
     getAvailability: (date: string) => client.request({
       path: `/availability/${date}`, decode: (value) => decodeAvailability(value, date),

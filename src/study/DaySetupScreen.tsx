@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 
 import type { Account } from '../api/account';
 import { ApiError } from '../api/client';
@@ -31,24 +31,68 @@ function datesFrom(today: string) {
 export function DaySetupScreen({ account, session }: { account: Account; session: Session }) {
   const api = useMemo(() => createStudyApi(session), [session]);
   const timezone = account.timezone || deviceTimeZone();
-  const [today] = useState(() => todayInTimeZone(timezone));
+  const [today, setToday] = useState(() => todayInTimeZone(timezone));
   const [date, setDate] = useState(today);
+  const [selectedUnder, setSelectedUnder] = useState(today);
   const [saving, setSaving] = useState(false);
+  const needsDateSelection = selectedUnder !== today;
+
+  const refreshToday = useCallback(() => {
+    const actualToday = todayInTimeZone(timezone);
+    if (actualToday !== today) setToday(actualToday);
+    return actualToday;
+  }, [timezone, today]);
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    function scheduleRollover() {
+      const midnight = toApiInstant(today, '24:00', timezone);
+      const untilMidnight = midnight ? Date.parse(midnight) - Date.now() : 0;
+      timer = setTimeout(() => {
+        if (refreshToday() === today) scheduleRollover();
+      }, untilMidnight > 0 ? untilMidnight : 1000);
+    }
+    scheduleRollover();
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshToday();
+    });
+    return () => {
+      clearTimeout(timer);
+      subscription.remove();
+    };
+  }, [today, timezone, refreshToday]);
+
+  function chooseDate(nextDate: string) {
+    // A tap on an old relative label must not count as a new selection.
+    if (saving || refreshToday() !== today) return;
+    setDate(nextDate);
+    setSelectedUnder(today);
+  }
+
+  function confirmWriteDate() {
+    return refreshToday() === today && !needsDateSelection;
+  }
 
   return (
     <StudyPage title="Availability and check-in">
       <StudyButton label="Back" secondary disabled={saving} onPress={() => router.dismissTo('/')} />
-      <StudyChoice label="Date" options={datesFrom(today)} value={date} onChange={setDate} disabled={saving} />
-      <LoadedDay key={date} api={api} date={date} onSavingChange={setSaving} />
+      <StudyChoice label="Date" options={datesFrom(today)} value={needsDateSelection ? '' : date}
+        onChange={chooseDate} disabled={saving} />
+      {needsDateSelection && (
+        <StudyMessage alert>The day changed. Select a date again before saving.</StudyMessage>
+      )}
+      <LoadedDay key={date} api={api} date={date} onSavingChange={setSaving}
+        dateLocked={needsDateSelection} confirmWriteDate={confirmWriteDate} />
     </StudyPage>
   );
 }
 
 type DayData = { availability: Availability; checkIn: DailyCheckIn | null };
+type DayActions = { dateLocked: boolean; confirmWriteDate: () => boolean; onSavingChange: (saving: boolean) => void };
 
 function LoadedDay({
-  api, date, onSavingChange,
-}: { api: StudyApi; date: string; onSavingChange: (saving: boolean) => void }) {
+  api, date, ...actions
+}: { api: StudyApi; date: string } & DayActions) {
   const [state, setState] = useState<DayData | 'error' | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -78,7 +122,7 @@ function LoadedDay({
       </>
     );
   }
-  return <DayForms api={api} date={date} initial={state} onSavingChange={onSavingChange} />;
+  return <DayForms api={api} date={date} initial={state} {...actions} />;
 }
 
 type WindowDraft = {
@@ -115,8 +159,8 @@ function parseWindows(rows: WindowDraft[], date: string, timezone: string, label
 }
 
 function DayForms({
-  api, date, initial, onSavingChange,
-}: { api: StudyApi; date: string; initial: DayData; onSavingChange: (saving: boolean) => void }) {
+  api, date, initial, dateLocked, confirmWriteDate, onSavingChange,
+}: { api: StudyApi; date: string; initial: DayData } & DayActions) {
   const [availability, setAvailability] = useState(initial.availability);
   const [free, setFree] = useState(() => drafts(initial.availability.free, date, initial.availability.timezone));
   const [busy, setBusy] = useState(() => drafts(initial.availability.busy, date, initial.availability.timezone));
@@ -149,7 +193,7 @@ function DayForms({
   }
 
   async function saveAvailability() {
-    if (writing.current) return;
+    if (writing.current || !confirmWriteDate()) return;
     setAvailabilityError('');
     setAvailabilitySaved(false);
     let body;
@@ -163,6 +207,7 @@ function DayForms({
       return;
     }
 
+    if (!confirmWriteDate()) return;
     startSave('availability');
     try {
       const saved = await api.saveAvailability(date, body);
@@ -178,7 +223,7 @@ function DayForms({
   }
 
   async function saveCheckIn() {
-    if (writing.current) return;
+    if (writing.current || !confirmWriteDate()) return;
     setCheckInError('');
     setCheckInSaved(false);
     const minutes = parseInteger(budget);
@@ -224,7 +269,7 @@ function DayForms({
         {!!availabilityError && <StudyMessage alert>{availabilityError}</StudyMessage>}
         {availabilitySaved && <StudyMessage>Availability saved.</StudyMessage>}
         <StudyButton label={saving === 'availability' ? 'Saving availability…' : 'Save availability'}
-          disabled={saving !== null} onPress={() => void saveAvailability()} />
+          disabled={saving !== null || dateLocked} onPress={() => void saveAvailability()} />
       </View>
       <View style={styles.section}>
         <Text accessibilityRole="header" style={styles.heading}>Daily check-in</Text>
@@ -242,7 +287,7 @@ function DayForms({
         {!!checkInError && <StudyMessage alert>{checkInError}</StudyMessage>}
         {checkInSaved && <StudyMessage>Check-in saved.</StudyMessage>}
         <StudyButton label={saving === 'check-in' ? 'Saving check-in…' : 'Save check-in'}
-          disabled={saving !== null} onPress={() => void saveCheckIn()} />
+          disabled={saving !== null || dateLocked} onPress={() => void saveCheckIn()} />
       </View>
     </>
   );
