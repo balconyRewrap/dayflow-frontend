@@ -22,6 +22,13 @@ adb devices
 - Для отладки через Android Emulator или телефон, подключённый через ADB, можно выполнить в PowerShell `adb reverse tcp:8000 tcp:8000` и использовать в debug-сборке `http://127.0.0.1:8000` как адрес API. Для финальной проверки на телефоне используй доступный ему HTTPS-адрес.
 - Схема актуального сервера доступна по `/api/v1/schema`. В приложение передаётся только адрес API. Ключи LLM и STT задаются на backend.
 
+Expo получает origin API без суффикса `/api/v1` из `EXPO_PUBLIC_DAYFLOW_API_URL`. Для локальной debug-сборки установи переменную перед запуском Metro. Для релизной сборки нужен HTTPS. Токен обновления хранится в Android Keystore через Expo SecureStore.
+
+```powershell
+adb reverse tcp:8000 tcp:8000
+$env:EXPO_PUBLIC_DAYFLOW_API_URL = 'http://127.0.0.1:8000'
+```
+
 [Подключение Android к локальному серверу](https://developer.android.com/develop/ui/views/layout/webapps/access-local-server).
 
 ## После разрешения Stage 2
@@ -38,9 +45,9 @@ adb devices
 
 | ID | Задача | Статус | Результат / блокер |
 |---|---|---|---|
-| M00 | Допуск к Stage 2 | на ревью | Владелец принял готовность локального backend и разрешил начать Android-разработку. [Свидетельства M00](#проверка-m00) |
-| M01 | Expo, TypeScript и CI | на ревью | Ветка `feat/m01-expo-bootstrap`. Каркас приложения на Expo SDK 58. Основной агент настроил проект, `routine_development` (`gpt-6-luna`, high) подготовил CI и тест стартового маршрута. Локально прошли lint, TypeScript, тест стартового маршрута (1 из 1) и экспорт Android-бандла. Чистая установка и проверки прошли на Windows и в CI. Debug APK собран и запущен на эмуляторе Android 17 (API 37). [Проверка M01](#проверка-m01). [PR Android #2](https://github.com/balconyRewrap/dayflow-frontend/pull/2) · [CI push](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46932068306) |
-| M02 | API, аккаунт и сессия | заблокирована | Требуются ревью и слияние [PR Android #2](https://github.com/balconyRewrap/dayflow-frontend/pull/2). Контракт регистрации, ротации refresh и выхода проверил `complex_development` (`gpt-6.2-sol`, high по конфигурации роли). |
+| M00 | Допуск к Stage 2 | готова | Владелец принял готовность локального backend и разрешил начать Android-разработку. [Свидетельства M00](#проверка-m00) |
+| M01 | Expo, TypeScript и CI | готова | Ветка `feat/m01-expo-bootstrap`. Каркас приложения на Expo SDK 58. Основной агент настроил проект, `routine_development` (`gpt-6-luna`, high) подготовил CI и тест стартового маршрута. Слито в `master` на `07e4d0c`. Локально прошли lint, TypeScript, тест стартового маршрута (1 из 1) и экспорт Android-бандла. Чистая установка и проверки прошли на Windows и в CI. Debug APK собран и запущен на эмуляторе Android 17 (API 37). [Проверка M01](#проверка-m01). [PR Android #2](https://github.com/balconyRewrap/dayflow-frontend/pull/2) · [CI push](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46934243206) · [CI PR](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46936404498) · [Ревью](https://github.com/balconyRewrap/dayflow-frontend/pull/2#pullrequestreview-6170433002) |
+| M02 | API, аккаунт и сессия | на ревью | Ветка `feat/m02-auth-session`. API и сессию реализовал `complex_development` (`gpt-6.2-sol`, high по конфигурации роли). Локально прошли ESLint, TypeScript и 16 из 16 тестов Jest на Node.js 24. Стендовая проверка JWT прошла, проверка на эмуляторе и ревью продолжаются. |
 | M03 | Задачи и ввод параметров дня | ожидает | Зависит от M02. |
 | M04 | Сегодня, утренний обзор и риски | ожидает | Зависит от M03. |
 | M05 | Предпросмотр, альтернативы и подтверждение | ожидает | Зависит от M04. |
@@ -95,3 +102,9 @@ npm test -- --ci --runInBand
 - Автоматические проверки. На Windows с Node.js 24.23.0 прошли `npm ci`, `npm run lint`, `npm run typecheck`, `npm test -- --ci --runInBand` (1 из 1). Android-бандл проверен командой `npx expo export --platform android`. Linux runner повторил чистую установку, lint, TypeScript и Jest. [CI](https://github.com/balconyRewrap/dayflow-frontend/actions/runs/46932068306)
 - Нативная проверка из свежего checkout коммита `231b357` в `D:\df`. `npm ci` и `npm run android -- --no-install --no-bundler --device emulator-5554` собрали и установили `android/app/build/outputs/apk/debug/app-debug.apk`. На `DayFlow_API_37` (`sdk_gphone64_x86_64`, Android 17, API 37) инструмент `adb shell uiautomator dump` подтвердил заголовок `DayFlow` в `com.dayflow.android`. Для этого запуска Metro слушал `localhost:8081`, а приложение получило разрешение на локальную сеть и подключилось через `10.0.2.2:8081`.
 - Диагностика. `complex_development` (`gpt-6.2-sol`, high по конфигурации роли) подтвердил, что Ninja 1.10.2 не создавал каталог Reanimated с путём в 260 символов. Сборка из короткого пути прошла. `critical_review` (`gpt-6.2-astra`) выявил, что Android 17 блокировал доступ debug-приложения к Metro до выдачи `ACCESS_LOCAL_NETWORK`.
+
+### Стендовая проверка M02
+
+- 2026-12-03 локальный backend восстановлен через существующий PostgreSQL-контейнер и Django. Запросы к `/readyz` из Windows и с Android 17 через `adb reverse` вернули HTTP 200. Схема `/api/v1/schema` снова совпала с `openapi.yaml`.
+- API-проверка с двумя временными аккаунтами подтвердила регистрацию (201), вход и два разных ответа `/me`, ротацию refresh (200), отказ старому refresh (401) и отзыв refresh при выходе (204, после выхода refresh вернул 401). Оба аккаунта удалены после проверки.
+- Расхождение в API 1.0.0, `DELETE /api/v1/me` (`me_destroy`). Снимок и схема стенда опускают `requestBody`. Реализация требует JSON с `confirm: true` и текущим `password`. Без тела стенд возвращает 400, с подтверждённым паролем — 204. Расхождение касается удаления аккаунта из настроек. Согласование изменения схемы нужно провести отдельным PR в backend перед этой интеграцией. [Код операции backend](https://github.com/balconyRewrap/dayflow-backend/blob/a1a42138ea34541852ccc02e37b413f3392ea776/backend/accounts/api.py#L152)
