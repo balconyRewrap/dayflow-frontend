@@ -11,6 +11,16 @@ export type Account = {
   planning_revision: number;
 };
 
+export function isValidTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || !value) return false;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isToken(value: unknown): value is string {
   return typeof value === 'string' && /^[\w.-]{1,4096}$/.test(value);
 }
@@ -26,7 +36,7 @@ function decodeAccount(value: unknown): Account {
   if (
     !isRecord(value) || typeof value.id !== 'string' || typeof value.email !== 'string' ||
     typeof value.planning_revision !== 'number' ||
-    (value.timezone !== undefined && typeof value.timezone !== 'string')
+    (value.timezone !== undefined && value.timezone !== '' && !isValidTimeZone(value.timezone))
   ) {
     throw new ApiError('protocol');
   }

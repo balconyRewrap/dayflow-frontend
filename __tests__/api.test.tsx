@@ -76,3 +76,13 @@ it('identifies validation fields without copying raw server messages into the er
     message: 'DayFlow request failed (400).',
   });
 });
+
+it('rejects an invalid account timezone before it can reach local date rendering', async () => {
+  const fetcher = jest.fn(async (_url: string, _init: FetchRequestInit) => response(200, {
+    id: 'fixture', email: 'person@example.test', timezone: 'Etc/Unreal', planning_revision: 0,
+  }));
+  const account = createAccountApi(createApiClient('https://dayflow.example.test', fetcher));
+
+  await expect(account.me('fixture-access', new AbortController().signal))
+    .rejects.toMatchObject({ kind: 'protocol' });
+});
