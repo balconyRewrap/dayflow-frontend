@@ -15,6 +15,7 @@ export type ApiOperation<T> = {
   path: `/${string}`;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  idempotencyKey?: string;
   decode: (body: unknown) => T;
 };
 
@@ -50,11 +51,12 @@ export function createApiClient(
   fetcher: Transport = expoFetch,
 ): ApiClient {
   return {
-    async request({ path, method = 'GET', body, decode }, { access, signal } = {}) {
+    async request({ path, method = 'GET', body, idempotencyKey, decode }, { access, signal } = {}) {
       const pathname = path.split('?')[0];
       if (
         !path.startsWith('/') || path.startsWith('//') || /[\\#\s]/.test(path) ||
-        /\/(?:\.|%2e){1,2}(?=\/|$)/i.test(pathname)
+        /\/(?:\.|%2e){1,2}(?=\/|$)/i.test(pathname) ||
+        (idempotencyKey !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(idempotencyKey))
       ) {
         throw new ApiError('protocol');
       }
@@ -68,6 +70,7 @@ export function createApiClient(
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (access) headers.Authorization = `Bearer ${access}`;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey;
 
         const response = await fetcher(`${origin}/api/v1${path}`, {
           method,
