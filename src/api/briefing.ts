@@ -30,6 +30,7 @@ export type ActivePlan = {
   date: string;
   timezone: string;
   id: string | null;
+  base_revision?: number;
   revision: number | null;
   blocks: PlanBlock[];
   study_minutes?: number;
@@ -76,11 +77,11 @@ function protocolError(): never {
   throw new ApiError('protocol');
 }
 
-function isNonnegativeInteger(value: unknown): value is number {
+export function isNonnegativeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function decodeRisk(value: unknown): DeadlineRisk {
+export function decodeRisk(value: unknown): DeadlineRisk {
   if (!isRecord(value) || !isResourceId(value.task_id) || !isInstant(value.deadline) ||
       (value.status !== 'overdue' && value.status !== 'at_risk' &&
         value.status !== 'insufficient_information' && value.status !== 'no_known_time_conflict') ||
@@ -95,7 +96,7 @@ function decodeRisk(value: unknown): DeadlineRisk {
   };
 }
 
-function decodeBlock(value: unknown): PlanBlock {
+export function decodeBlock(value: unknown): PlanBlock {
   if (!isRecord(value) || !isResourceId(value.id) || (value.task_id !== null && !isResourceId(value.task_id)) ||
       !isInstant(value.start) || !isInstant(value.end) || Date.parse(value.end) <= Date.parse(value.start) ||
       (value.kind !== 'study' && value.kind !== 'rest') || typeof value.title !== 'string' ||
@@ -110,17 +111,18 @@ function decodeBlock(value: unknown): PlanBlock {
   };
 }
 
-function decodePlan(value: unknown, date: string): ActivePlan {
+export function decodePlan(value: unknown, date: string): ActivePlan {
   if (!isRecord(value) || value.date !== date || !isValidTimeZone(value.timezone) ||
       !Array.isArray(value.blocks) || (value.id !== null && !isResourceId(value.id)) ||
       (value.id === null ? value.revision !== null || value.blocks.length !== 0 : !isNonnegativeInteger(value.revision)) ||
+      (value.base_revision !== undefined && !isNonnegativeInteger(value.base_revision)) ||
       (value.study_minutes !== undefined && !isNonnegativeInteger(value.study_minutes)) ||
       (value.high_focus_minutes !== undefined && !isNonnegativeInteger(value.high_focus_minutes)) ||
       (value.replan_needed !== undefined && typeof value.replan_needed !== 'boolean')) {
     return protocolError();
   }
   return {
-    date, timezone: value.timezone, id: value.id, revision: value.revision as number | null,
+    date, timezone: value.timezone, id: value.id, revision: value.revision as number | null, base_revision: value.base_revision,
     blocks: value.blocks.map(decodeBlock), study_minutes: value.study_minutes,
     high_focus_minutes: value.high_focus_minutes, replan_needed: value.replan_needed,
   };
