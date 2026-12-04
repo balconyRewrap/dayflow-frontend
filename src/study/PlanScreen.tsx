@@ -5,7 +5,8 @@ import { AppState, StyleSheet, Text, View } from 'react-native';
 import type { Account } from '../api/account';
 import { createBriefingApi, type Briefing, type PlanBlock } from '../api/briefing';
 import { ApiError } from '../api/client';
-import { createPlansApi, type ConfirmInput, type PlanCandidate, type PlanProposal } from '../api/plans';
+import { createPlansApi, type ConfirmInput, type DraftInput, type PlanCandidate, type PlanProposal } from '../api/plans';
+import { createStudyApi } from '../api/study';
 import type { Session } from '../auth/session';
 import { todayInTimeZone, toApiInstant, toLocalDateTime } from '../lib/datetime';
 import { deviceTimeZone, isCanceled } from './formValues';
@@ -54,9 +55,9 @@ export function PlanScreen({ account, session }: { account: Account; session: Se
   );
 }
 
-type Preview = { proposal: PlanProposal; lateTaskIds: string[] };
+type Preview = { proposal: PlanProposal; lateTaskIds: string[]; unlockIds: string[] };
 type Confirmation = { proposalId: string; key: string; body: ConfirmInput };
-type Operation = 'consent' | 'generate' | 'draft' | 'reject' | 'confirm';
+type Operation = 'consent' | 'generate' | 'draft' | 'edit' | 'reject' | 'confirm';
 
 function failureMessage(failure: unknown, operation: Operation): string {
   if (failure instanceof ApiError) {
@@ -68,7 +69,7 @@ function failureMessage(failure: unknown, operation: Operation): string {
         return 'AI planning is unavailable. Try again or make a manual draft.';
       }
     }
-    if (operation === 'draft' && failure.status === 400) {
+    if ((operation === 'draft' || operation === 'edit') && failure.status === 400) {
       return 'DayFlow could not validate these blocks. Check free time, timing, remaining estimates, deadlines and the high-focus budget.';
     }
     if (failure.kind === 'network') return 'Could not reach DayFlow. Check your connection and try again.';
@@ -76,7 +77,7 @@ function failureMessage(failure: unknown, operation: Operation): string {
   return 'DayFlow could not complete this action. Review the current plan and try again.';
 }
 
-function uncertainConfirm(failure: unknown): boolean {
+function uncertainWrite(failure: unknown): boolean {
   return !(failure instanceof ApiError) || failure.kind === 'network' || failure.kind === 'protocol' ||
     (failure.status !== undefined && failure.status >= 500);
 }
@@ -101,6 +102,7 @@ function PlanningDay({
   const [preview, setPreview] = useState<Preview | null>(null);
   const [candidateId, setCandidateId] = useState('');
   const [editor, setEditor] = useState<{ blocks: PlanBlock[]; id?: string } | null>(null);
+  const [unverifiedEdit, setUnverifiedEdit] = useState(false);
   const [closed, setClosed] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [error, setError] = useState('');
@@ -141,17 +143,19 @@ function PlanningDay({
   function clearDraft() {
     setPreview(null);
     setEditor(null);
+    setUnverifiedEdit(false);
     setClosed(false);
     draftAttempt.current = null;
   }
 
-  function review(proposal: PlanProposal, revision: number, lateTaskIds: string[] = []) {
+  function review(proposal: PlanProposal, revision: number, input?: DraftInput) {
     if (proposal.status !== 'pending' || proposal.candidates.length === 0 || proposal.proposed_changes.length ||
         proposal.base_revision !== revision) throw new ApiError('protocol');
-    setPreview({ proposal, lateTaskIds });
+    setPreview({ proposal, lateTaskIds: input?.late_task_ids ?? [], unlockIds: input?.unlock_ids ?? [] });
     setCandidateId(proposal.candidates[0].id);
     setClosed(false);
     setEditor(null);
+    setUnverifiedEdit(false);
     draftAttempt.current = null;
   }
 
@@ -170,8 +174,17 @@ function PlanningDay({
       await run();
     } catch (failure) {
       if (isCanceled(failure)) return;
-      if (operation === 'confirm' && uncertainConfirm(failure)) {
+      if (operation === 'confirm' && confirmation && failure instanceof ApiError && failure.status === 429) {
+        setError('Too many requests. Wait a moment, then retry the same confirmation to check its result.');
+        return;
+      }
+      if (operation === 'confirm' && uncertainWrite(failure)) {
         setError('Could not verify the confirmation. Retry the same confirmation to check its result.');
+        return;
+      }
+      if (operation === 'edit' && uncertainWrite(failure)) {
+        setUnverifiedEdit(true);
+        setError('Could not verify the draft update. Preview again, or reload the plan.');
         return;
       }
       if (operation === 'confirm') setConfirmation(null);
@@ -255,16 +268,27 @@ function PlanningDay({
         }} />}
         {closed && !confirmation && !error && <StudyMessage alert>This draft expired. Reload the plan to prepare a new draft.</StudyMessage>}
         {editor && !closed && <PlanEditor blocks={editor.blocks} date={date} timezone={timezone} revision={revision}
+          initialUnlockIds={editor.id ? preview?.unlockIds ?? [] : []}
           initialTasks={briefing.tasks} session={session} busy={busy || wrongDay}
-          onCancel={() => { setEditor(null); setError(''); draftAttempt.current = null; }}
+          onCancel={() => {
+            setError('');
+            draftAttempt.current = null;
+            if (unverifiedEdit) {
+              // PATCH can replace the selected server candidate even when its reply is lost.
+              clearDraft();
+              reload();
+            } else {
+              setEditor(null);
+            }
+          }}
           onPreview={(input) => {
             if (editor.id && !canUseDraft()) return;
-            void mutate('draft', async () => {
+            void mutate(editor.id ? 'edit' : 'draft', async () => {
               const body = JSON.stringify(input);
               if (draftAttempt.current?.body !== body) draftAttempt.current = { body, key: draftKey() };
               const updated = editor.id ? await plans.edit(date, editor.id, input)
                 : await plans.draft(date, input, draftAttempt.current.key);
-              review(updated, revision, input.late_task_ids);
+              review(updated, revision, input);
             });
           }} />}
         {proposal && candidate && !editor && <View style={styles.section}>
@@ -272,7 +296,8 @@ function PlanningDay({
           <StudyChoice label="Plan alternatives" value={candidateId}
             options={proposal.candidates.map((option, index) => ({ value: option.id, label: candidateLabel(option, index) }))}
             disabled={busy || closed || confirmation !== null} onChange={(id) => { setCandidateId(id); setError(''); }} />
-          <CandidateDetails candidate={candidate} briefing={briefing} timezone={proposal.timezone} />
+          <CandidateDetails key={candidate.id} candidate={candidate} briefing={briefing}
+            timezone={proposal.timezone} session={session} />
           {!!preview?.lateTaskIds.length && <StudyMessage alert>Confirmation includes the late blocks you approved. The task deadlines stay the same.</StudyMessage>}
           {(!closed || confirmation !== null) && <>
             {!confirmation && <StudyButton label="Edit draft blocks" secondary disabled={busy || wrongDay}
@@ -303,13 +328,44 @@ function candidateLabel(candidate: PlanCandidate, index: number) {
   return `${index + 1}. ${name}`;
 }
 
-function CandidateDetails({ candidate, briefing, timezone }: { candidate: PlanCandidate; briefing: Briefing; timezone: string }) {
-  const titles = new Map(briefing.tasks.map((task) => [task.id, task.title]));
-  for (const block of candidate.blocks) {
-    if (block.task_id && block.title) titles.set(block.task_id, block.title);
-  }
+function CandidateDetails({ candidate, briefing, timezone, session }: {
+  candidate: PlanCandidate; briefing: Briefing; timezone: string; session: Session;
+}) {
+  const api = useMemo(() => createStudyApi(session), [session]);
+  const titles = useMemo(() => {
+    const known = new Map(briefing.tasks.map((task) => [task.id, task.title]));
+    for (const block of candidate.blocks) {
+      if (block.task_id && block.title && !known.has(block.task_id)) known.set(block.task_id, block.title);
+    }
+    return known;
+  }, [briefing.tasks, candidate.blocks]);
   const suggestion = candidate.estimate_suggestion;
-  const taskTitle = (id: string) => titles.get(id) || 'Study task';
+  const [resolvedTitles, setResolvedTitles] = useState<ReadonlyMap<string, string>>(() => new Map());
+  useEffect(() => {
+    let active = true;
+    const missing = new Set([
+      ...candidate.unallocated.map((entry) => entry.task_id),
+      ...candidate.risks.flatMap((risk) => [risk.task_id, ...risk.affected_task_ids]),
+      ...(suggestion ? [suggestion.task_id] : []),
+    ].filter((id) => !titles.has(id)));
+    if (!missing.size) return;
+
+    async function readTitles() {
+      const found = new Map<string, string>();
+      for (let page = 1; active && missing.size; page++) {
+        const result = await api.listTasks(page);
+        for (const task of result.results) {
+          if (missing.delete(task.id)) found.set(task.id, task.title);
+        }
+        if (active && found.size) setResolvedTitles(new Map(found));
+        if (!result.next || !result.results.length) break;
+      }
+    }
+    void readTitles().catch(() => undefined);
+    return () => { active = false; };
+  }, [api, candidate.risks, candidate.unallocated, suggestion, titles]);
+
+  const taskTitle = (id: string) => titles.get(id) || resolvedTitles.get(id) || `Task details unavailable (${id.slice(-8)})`;
   return (
     <>
       {candidate.study_minutes !== undefined && <StudyMessage>

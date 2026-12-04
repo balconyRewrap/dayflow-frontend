@@ -69,20 +69,21 @@ function draftInput(
 }
 
 export function PlanEditor({
-  blocks, date, timezone, revision, initialTasks, session, busy, onCancel, onPreview,
+  blocks, date, timezone, revision, initialTasks, initialUnlockIds, session, busy, onCancel, onPreview,
 }: {
   blocks: PlanBlock[];
   date: string;
   timezone: string;
   revision: number;
   initialTasks: StudyTask[];
+  initialUnlockIds: string[];
   session: Session;
   busy: boolean;
   onCancel: () => void;
   onPreview: (input: DraftInput) => void;
 }) {
   const [rows, setRows] = useState(() => blocks.map((block) => blockInput(block, date, timezone)));
-  const [unlocked, setUnlocked] = useState<string[]>([]);
+  const [unlocked, setUnlocked] = useState(initialUnlockIds);
   const [tasks, setTasks] = useState(() => new Map(initialTasks.map((task) => [task.id, task])));
   const [page, setPage] = useState<number | null>(1);
   const [loadingTasks, setLoadingTasks] = useState(false);

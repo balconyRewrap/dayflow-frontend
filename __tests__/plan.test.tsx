@@ -175,7 +175,7 @@ it('previews manual edits and locking with explicit late work, leaving fixed blo
     { candidate_id: firstId, late_task_ids: [taskId] }, `confirm-${proposalId}-${firstId}`);
 }, 20000);
 
-it('retries an interrupted confirmation once with the same request and reloads server truth after restart', async () => {
+it('preserves the same confirmation through a lost receipt and rate limit, and reloads server truth after restart', async () => {
   let plan = activePlan();
   const confirmed = jest.fn();
   let failReceipt!: () => void;
@@ -192,6 +192,7 @@ it('retries an interrupted confirmation once with the same request and reloads s
         plan = activePlan([{ ...flexible, title: 'Persisted schedule' }], 3);
         return missingReceipt;
       }
+      if (confirmed.mock.calls.length === 2) throw new ApiError('http', 429);
       return plan;
     }
     throw new Error(`Unexpected ${path}`);
@@ -215,15 +216,21 @@ it('retries an interrupted confirmation once with the same request and reloads s
   await screen.findByRole('button', { name: 'Retry confirmation' });
   expect(screen.getByRole('button', { name: 'Reject draft' })).toBeDisabled();
   await pressButton('Retry confirmation');
+  await screen.findByText(/Too many requests/);
+  expect(screen.getByRole('radio', { name: '1. Deadline first' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Reject draft' })).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Edit draft blocks' })).toBeNull();
+  await pressButton('Retry confirmation');
   expect(await screen.findByText(/Persisted schedule/)).toBeTruthy();
   expect(confirmed.mock.calls).toEqual([
+    ['POST', { candidate_id: secondId, late_task_ids: [] }, `confirm-${proposalId}-${secondId}`],
     ['POST', { candidate_id: secondId, late_task_ids: [] }, `confirm-${proposalId}-${secondId}`],
     ['POST', { candidate_id: secondId, late_task_ids: [] }, `confirm-${proposalId}-${secondId}`],
   ]);
   await mounted.unmount();
   await renderRouter(routes, { initialUrl: '/plan' });
   expect(await screen.findByText(/Persisted schedule/)).toBeTruthy();
-  expect(confirmed).toHaveBeenCalledTimes(2);
+  expect(confirmed).toHaveBeenCalledTimes(3);
 }, 20000);
 
 it('retries the same manual draft and validates changes to the server preview before confirming', async () => {
@@ -304,6 +311,118 @@ it('keeps the confirmed plan after unavailable AI, a stale draft and a rejected 
   await pressButton('Reject draft');
   expect(await screen.findByText('Draft rejected.')).toBeTruthy();
   expect(screen.getByText(/Original confirmed schedule/)).toBeTruthy();
+}, 20000);
+
+it.each(['remove', 'edit'] as const)('keeps the approved unlock when a future block is changed by %s and reopened', async (action) => {
+  const tomorrow = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const locked: PlanBlock = {
+    ...fixed, title: task.title, start: `${tomorrow}T09:00:00Z`, end: `${tomorrow}T09:20:00Z`, locked: true,
+  };
+  const changed: PlanBlock = { ...locked, end: `${tomorrow}T09:30:00.000Z`, locked: false, fixed: false };
+  const blocks = action === 'remove' ? [] : [changed];
+  const payloads = jest.fn();
+  const session = await login(({ path, method, body }) => {
+    if (path === '/me') return { provider_processing_acknowledged: false };
+    if (path === `/briefing/${date}`) return briefing(activePlan([]));
+    if (path === `/briefing/${tomorrow}`) {
+      return {
+        ...briefing({ ...activePlan([locked]), date: tomorrow }), date: tomorrow,
+        tasks: [{ ...task, deadline: null }],
+      };
+    }
+    if (path === `/plans/${tomorrow}/drafts` || (path === `/proposals/${proposalId}` && method === 'PATCH')) {
+      payloads(method, body);
+      return { ...proposal(2, [{ ...options()[0], blocks }]), date: tomorrow };
+    }
+    throw new Error(`Unexpected ${path}`);
+  });
+  await renderRouter({ _layout: layout, index: () => <PlanScreen account={account} session={session} /> });
+  await fireEvent.press(screen.getByRole('radio', { name: tomorrow }));
+  await pressButton('Create manual draft');
+  await pressButton('Unlock block 1 in draft');
+  if (action === 'remove') await pressButton('Remove block 1');
+  else await fireEvent.changeText(screen.getByLabelText('Block 1 end (HH:mm or 24:00)'), '09:30');
+  await pressButton('Preview draft');
+  await screen.findByRole('button', { name: 'Edit draft blocks' });
+  await pressButton('Edit draft blocks');
+  await pressButton('Preview draft');
+  await screen.findByRole('button', { name: 'Confirm plan' });
+
+  const expected = {
+    base_revision: 2, unlock_ids: [fixedId], late_task_ids: [],
+    blocks: action === 'remove' ? [] : [{
+      id: fixedId, task_id: taskId, start: changed.start, end: changed.end, locked: false,
+    }],
+  };
+  expect(payloads.mock.calls).toEqual([['POST', expected], ['PATCH', expected]]);
+}, 20000);
+
+it('resolves unallocated work, affected deadline tasks and history suggestions beyond the briefing page', async () => {
+  const hidden = { ...task, id: '39a34804-c940-4671-a3e0-7297cc98a823', title: 'Read beyond the briefing' };
+  const unavailable = 'a53cbfda-0a61-4281-af3c-7c7f5e4054ce';
+  const queries = jest.fn();
+  const session = await login(({ path }) => {
+    if (path === '/me') return { provider_processing_acknowledged: true };
+    if (path === `/briefing/${date}`) return briefing(activePlan([]));
+    if (path === '/plans/generate') {
+      const option = options()[0];
+      return { kind: 'proposal', message: '', proposal: proposal(2, [{
+        ...option,
+        unallocated: [{ task_id: hidden.id, remaining_minutes: 20, reason: 'Too little free time.' }],
+        risks: [{ ...option.risks[0], affected_task_ids: [hidden.id, unavailable] }],
+        estimate_suggestion: { task_id: hidden.id, minutes: 50, sample_count: 3 },
+      }]) };
+    }
+    if (path === '/tasks?page=1') {
+      queries(path);
+      return { results: [task], count: 2, next: 'https://dayflow.example.test/api/v1/tasks?page=2', previous: null };
+    }
+    if (path === '/tasks?page=2') {
+      queries(path);
+      return { results: [hidden], count: 2, next: null, previous: 'https://dayflow.example.test/api/v1/tasks?page=1' };
+    }
+    throw new Error(`Unexpected ${path}`);
+  });
+  await renderRouter({ _layout: layout, index: () => <PlanScreen account={account} session={session} /> });
+  await screen.findByRole('button', { name: 'Generate AI draft' });
+  await pressButton('Generate AI draft');
+  expect(await screen.findByText(/Read beyond the briefing · 20 min remaining/)).toBeTruthy();
+  expect(screen.getByText(/Read beyond the briefing · Suggested estimate 50 min/)).toBeTruthy();
+  expect(screen.getByText(/Also affects Read beyond the briefing, Task details unavailable \(5e4054ce\)/)).toBeTruthy();
+  expect(queries.mock.calls).toEqual([['/tasks?page=1'], ['/tasks?page=2']]);
+}, 20000);
+
+it('reloads and discards an obsolete preview when leaving an edit with a lost receipt', async () => {
+  const previous = activePlan([{ ...fixed, title: 'Original confirmed schedule' }]);
+  const edits = jest.fn();
+  const loads = jest.fn();
+  const session = await login(({ path, method, body }) => {
+    if (path === '/me') return { provider_processing_acknowledged: true };
+    if (path === `/briefing/${date}`) { loads(); return briefing(previous); }
+    if (path === '/plans/generate') return { kind: 'proposal', message: '', proposal: proposal(2) };
+    if (path === `/proposals/${proposalId}` && method === 'PATCH') {
+      edits(body);
+      // The server can have replaced the old candidate before the reply was lost.
+      throw new ApiError('network');
+    }
+    throw new Error(`Unexpected ${path}`);
+  });
+  await renderRouter({ _layout: layout, index: () => <PlanScreen account={account} session={session} /> });
+  await screen.findByRole('button', { name: 'Generate AI draft' });
+  await pressButton('Generate AI draft');
+  await screen.findByRole('button', { name: 'Edit draft blocks' });
+  await pressButton('Edit draft blocks');
+  await fireEvent.changeText(screen.getByLabelText('Block 2 end (HH:mm or 24:00)'), '16:40');
+  await pressButton('Preview draft');
+  await screen.findByText(/Could not verify the draft update/);
+  expect(screen.queryByRole('button', { name: 'Confirm plan' })).toBeNull();
+  expect(edits).toHaveBeenCalledTimes(1);
+  await pressButton('Cancel block edits');
+  await screen.findByRole('button', { name: 'Create manual draft' });
+  expect(screen.queryByRole('button', { name: 'Confirm plan' })).toBeNull();
+  expect(screen.getByText(/Original confirmed schedule/)).toBeTruthy();
+  expect(loads).toHaveBeenCalledTimes(2);
+  expect(edits).toHaveBeenCalledTimes(1);
 }, 20000);
 
 it('puts a validated idempotency key in the planning transport headers', async () => {
