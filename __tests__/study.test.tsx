@@ -10,7 +10,9 @@ import { DaySetupScreen } from '../src/study/DaySetupScreen';
 import { ProtectedStudyRoute } from '../src/study/ProtectedStudyRoute';
 import { TasksScreen } from '../src/study/TasksScreen';
 
-jest.mock('expo-router', () => ({ Redirect: () => null, router: { dismissTo: jest.fn() } }));
+jest.mock('expo-router', () => ({
+  Redirect: () => null, router: { dismissTo: jest.fn() }, usePreventRemove: jest.fn(),
+}));
 
 const timezone = 'Europe/Berlin';
 const alice: Credentials = { email: 'alice@example.test', password: 'fixture' };

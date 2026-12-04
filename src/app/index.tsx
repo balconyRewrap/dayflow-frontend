@@ -1,4 +1,4 @@
-import { useRef, useState, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore, type PropsWithChildren } from 'react';
 import {
   ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
@@ -6,23 +6,28 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/provider';
-import type { Session } from '../auth/session';
-import { StudyHome } from '../study/StudyHome';
+import type { Session, SessionSnapshot } from '../auth/session';
+import { TodayScreen } from '../study/TodayScreen';
 
 export default function HomeScreen() {
   const session = useSession();
+  if (session) return <AccountScreen session={session} />;
+  return (
+    <WelcomeLayout>
+      <Text accessibilityRole="alert" style={styles.error}>
+        The DayFlow server address is missing or invalid. Configure the app with its API URL.
+      </Text>
+    </WelcomeLayout>
+  );
+}
+
+function WelcomeLayout({ children }: PropsWithChildren) {
   return (
     <SafeAreaView style={styles.screen}>
       <ScrollView contentContainerStyle={styles.centered} keyboardShouldPersistTaps="handled">
         <View style={styles.content}>
           <Text accessibilityRole="header" style={styles.title}>DayFlow</Text>
-          {session ? (
-            <AccountScreen session={session} />
-          ) : (
-            <Text accessibilityRole="alert" style={styles.error}>
-              The DayFlow server address is missing or invalid. Configure the app with its API URL.
-            </Text>
-          )}
+          {children}
         </View>
       </ScrollView>
     </SafeAreaView>
@@ -31,6 +36,13 @@ export default function HomeScreen() {
 
 function AccountScreen({ session }: { session: Session }) {
   const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  if (state.status === 'signedIn') {
+    return <TodayScreen key={state.account.id} account={state.account} session={session} />;
+  }
+  return <WelcomeLayout><SessionContent session={session} state={state} /></WelcomeLayout>;
+}
+
+function SessionContent({ session, state }: { session: Session; state: Exclude<SessionSnapshot, { status: 'signedIn' }> }) {
   switch (state.status) {
     case 'restoring':
     case 'clearing':
@@ -62,8 +74,6 @@ function AccountScreen({ session }: { session: Session }) {
           <Action label="Retry sign out" onPress={() => void session.retryCleanup()} />
         </>
       );
-    case 'signedIn':
-      return <StudyHome key={state.account.id} account={state.account} session={session} />;
     case 'signedOut':
       return <AccountForm session={session} expired={state.expired} />;
   }

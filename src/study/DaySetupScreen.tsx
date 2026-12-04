@@ -1,4 +1,4 @@
-import { router } from 'expo-router';
+import { router, usePreventRemove } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, StyleSheet, Text, View } from 'react-native';
 
@@ -36,6 +36,7 @@ export function DaySetupScreen({ account, session }: { account: Account; session
   const [selectedUnder, setSelectedUnder] = useState(today);
   const [saving, setSaving] = useState(false);
   const needsDateSelection = selectedUnder !== today;
+  usePreventRemove(saving);
 
   const refreshToday = useCallback(() => {
     const actualToday = todayInTimeZone(timezone);
