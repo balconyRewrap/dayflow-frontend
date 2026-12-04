@@ -70,7 +70,7 @@ function protocolError(): never {
   throw new ApiError('protocol');
 }
 
-function isInstant(value: unknown): value is string {
+export function isInstant(value: unknown): value is string {
   return typeof value === 'string' &&
     /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
     isCalendarDate(value.slice(0, 10)) && Number.isFinite(Date.parse(value));
@@ -80,19 +80,19 @@ function isEnumValue(value: unknown, choices: readonly string[]): boolean {
   return typeof value === 'string' && choices.includes(value);
 }
 
-function isTaskId(value: unknown): value is string {
+export function isResourceId(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 }
 
 function taskPath(id: string): `/tasks/${string}` {
-  if (!isTaskId(id)) return protocolError();
+  if (!isResourceId(id)) return protocolError();
   return `/tasks/${id}`;
 }
 
-function decodeStudyTask(value: unknown): StudyTask {
+export function decodeStudyTask(value: unknown): StudyTask {
   const optionalStrings = ['description', 'subject', 'activity_type', 'created_at', 'updated_at'];
   if (
-    !isRecord(value) || !isTaskId(value.id) || typeof value.title !== 'string' ||
+    !isRecord(value) || !isResourceId(value.id) || typeof value.title !== 'string' ||
     !isEnumValue(value.status, ['pending', 'in_progress', 'completed', 'archived']) ||
     !Number.isInteger(value.original_estimate_minutes) ||
     !Number.isInteger(value.estimate_minutes) ||
@@ -157,7 +157,7 @@ function decodeAvailability(value: unknown, date: string): Availability {
   };
 }
 
-function decodeCheckIn(value: unknown, date: string): DailyCheckIn {
+export function decodeCheckIn(value: unknown, date: string): DailyCheckIn {
   if (
     !isRecord(value) || value.day !== date ||
     !isEnumValue(value.energy, ['low', 'normal', 'high']) ||
