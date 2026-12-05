@@ -177,6 +177,14 @@ function decodeNullableUri(value: unknown): string | null {
 
 export function createStudyApi(client: ApiClient) {
   return {
+    task: (id: string) => client.request({
+      path: taskPath(id),
+      decode(value) {
+        const task = decodeStudyTask(value);
+        if (task.id !== id) throw new ApiError('protocol');
+        return task;
+      },
+    }),
     listTasks: (page = 1, status?: StudyStatus) => {
       const query = new URLSearchParams({ page: String(page) });
       if (status) query.set('status', status);
