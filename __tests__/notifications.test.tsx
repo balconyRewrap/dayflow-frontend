@@ -1,12 +1,15 @@
 import * as Notifications from 'expo-notifications';
 
 import type { ActivePlan } from '../src/api/briefing';
+import type { ApiClient } from '../src/api/client';
 import type { StudySession } from '../src/api/execution';
+import type { Session } from '../src/auth/session';
 import {
   cancelAllDayFlowNotifications, computeDesiredNotifications, ensureNotificationSetup,
   isStaleNotificationAction, markResponseHandled, MORNING_CHANNEL_ID, parseNotificationResponse,
   reconcileNotifications, resetNotificationRuntimeForTests, STUDY_CHANNEL_ID,
 } from '../src/notifications/scheduler';
+import { syncNotificationsForPlan } from '../src/notifications/sync';
 
 jest.mock('expo-notifications', () => ({
   AndroidImportance: { DEFAULT: 3 },
@@ -219,7 +222,90 @@ describe('Local Android notifications (M08)', () => {
       accountId,
       currentPlanId: basePlan.id,
       currentPlanRevision: 1,
-      currentSession: { id: 'sess-1', session_revision: 1 } as StudySession,
+      currentSession: { id: 'sess-1', task_id: 't-2', block_id: 'b-long', session_revision: 1 } as StudySession,
     })).toBe(false);
+
+    // Rejects action when a different study session or task/block is now active.
+    expect(isStaleNotificationAction(parsed!, {
+      accountId,
+      currentPlanId: basePlan.id,
+      currentPlanRevision: 1,
+      currentSession: { id: 'sess-2', task_id: 't-2', block_id: 'b-long', session_revision: 1 } as StudySession,
+    })).toBe(true);
+
+    expect(isStaleNotificationAction(parsed!, {
+      accountId,
+      currentPlanId: basePlan.id,
+      currentPlanRevision: 1,
+      currentSession: null,
+    })).toBe(true);
+
+    expect(isStaleNotificationAction({ ...parsed!, sessionId: undefined, sessionRevision: undefined }, {
+      accountId,
+      currentPlanId: basePlan.id,
+      currentPlanRevision: 1,
+      currentSession: { id: 'sess-2', task_id: 't-1', block_id: 'b-short', session_revision: 1 } as StudySession,
+    })).toBe(true);
+  });
+
+  it('fetches current session during plan sync so paused sessions do not reschedule on Today', async () => {
+    const validTaskId = '7f0ab3e3-e6dd-4004-8eb6-051593ebde0e';
+    const validBlockId = '360e8c89-c206-4cee-b806-3b52015c23da';
+    const pausedSession: StudySession = {
+      id: '9c1d4c3e-6b90-4a8e-9c2f-0e4a9d8f3b11',
+      task_id: validTaskId,
+      plan_id: basePlan.id,
+      block_id: validBlockId,
+      status: 'paused',
+      source: 'measured',
+      session_revision: 2,
+      base_revision: 2,
+      server_time: '2026-12-05T10:15:00Z',
+      started_at: '2026-12-05T10:00:00Z',
+      ended_at: null,
+      work_date: '2026-12-05',
+      timezone: 'UTC',
+      active_minutes: 15,
+      completed_task: false,
+      remaining_minutes: 75,
+      original_estimate_minutes: 90,
+      planned_minutes: 90,
+      started_late: false,
+      ended_late: null,
+      ended_early: null,
+    };
+
+    const fakeSession = {
+      request: jest.fn(async ({ path, decode }: Parameters<ApiClient['request']>[0]) => {
+        if (path === '/me') {
+          return decode({ reminders_enabled: true, morning_reminder_time: null, use_history: true });
+        }
+        if (path === '/sessions/current') {
+          return decode({ session: pausedSession });
+        }
+        throw new Error(`Unexpected path ${path}`);
+      }),
+    } as unknown as Session;
+
+    const futurePlan: ActivePlan = {
+      ...basePlan,
+      blocks: [
+        {
+          id: validBlockId,
+          task_id: validTaskId,
+          title: 'Deep problem set',
+          kind: 'study',
+          start: new Date(Date.now() + 10 * 60_000).toISOString(),
+          end: new Date(Date.now() + 100 * 60_000).toISOString(),
+          locked: false,
+          fixed: false,
+          load: 'high',
+        },
+      ],
+    };
+
+    const result = await syncNotificationsForPlan(accountId, fakeSession, { plan: futurePlan });
+    expect(result).toEqual({ permitted: true, scheduled: 0, cancelled: 0 });
+    expect(mocked.scheduleNotificationAsync).not.toHaveBeenCalled();
   });
 });
