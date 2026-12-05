@@ -15,7 +15,7 @@ export type ApiOperation<T> = {
   path: `/${string}`;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
-  multipart?: FormData;
+  multipart?: { data: ArrayBuffer; contentType: string };
   idempotencyKey?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -63,7 +63,8 @@ export function createApiClient(
         !path.startsWith('/') || path.startsWith('//') || /[\\#\s]/.test(path) ||
         /\/(?:\.|%2e){1,2}(?=\/|$)/i.test(pathname) ||
         (idempotencyKey !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(idempotencyKey)) ||
-        (multipart !== undefined && (method !== 'POST' || body !== undefined))
+        (multipart !== undefined && (method !== 'POST' || body !== undefined ||
+          !/^multipart\/form-data; boundary=[A-Za-z0-9-]{1,70}$/.test(multipart.contentType)))
       ) {
         throw new ApiError('protocol');
       }
@@ -79,12 +80,13 @@ export function createApiClient(
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (access) headers.Authorization = `Bearer ${access}`;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (multipart) headers['Content-Type'] = multipart.contentType;
         if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey;
 
         const response = await fetcher(`${origin}/api/v1${path}`, {
           method,
           headers,
-          body: multipart ?? (body === undefined ? undefined : JSON.stringify(body)),
+          body: multipart?.data ?? (body === undefined ? undefined : JSON.stringify(body)),
           signal: controller.signal,
           credentials: 'omit',
           redirect: 'error',

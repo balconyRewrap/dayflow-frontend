@@ -28,7 +28,7 @@ const proposalId = '7f0ab3e3-e6dd-4004-8eb6-051593ebde0e';
 const candidateId = '3ec6b756-6b69-4165-9ee7-5e97b9711570';
 const taskId = 'a56a9dce-132d-49e1-9cab-a658200c387b';
 const nativeAudio: { AudioRecorder: typeof AudioRecorder } = AudioModule;
-const recording = Object.assign(new Blob(['synthetic fixture'], { type: 'audio/mp4' }), {
+const recording = Object.assign(new Blob(['synthetic fixture'], { type: 'application/octet-stream' }), {
   uri: 'file:///cache/Audio/fixture.m4a', name: 'fixture.m4a', exists: true,
 }) as unknown as File;
 const allowed = { granted: true, canAskAgain: true, status: PermissionStatus.GRANTED, expires: 'never' } as const;
@@ -142,7 +142,12 @@ it('consents, retries failed transcription, and sends only the edited transcript
   await press('Retry transcription');
   await screen.findByText('Review and edit the transcript before sending.');
   expect(uploads).toHaveBeenCalledTimes(2);
-  expect(uploads.mock.calls[0][0]).toBeInstanceOf(FormData);
+  const envelope = uploads.mock.calls[0][0];
+  const boundary = envelope.contentType.split('boundary=')[1];
+  expect(new TextDecoder().decode(envelope.data)).toBe(
+    `--${boundary}\r\nContent-Disposition: form-data; name="audio"; filename="recording.m4a"\r\n` +
+    `Content-Type: audio/mp4\r\n\r\nsynthetic fixture\r\n--${boundary}--\r\n`,
+  );
   expect(uploads.mock.calls[0][1].aborted).toBe(false);
   expect(discardVoiceFile).toHaveBeenCalledWith(recording);
   expect(screen.getByLabelText('Message')).toHaveProp('value', 'Review calc');

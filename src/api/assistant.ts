@@ -118,6 +118,26 @@ function decodeContext(value: unknown) {
   return { revision: value.planning_revision, consent: value.provider_processing_acknowledged };
 }
 
+async function encodeM4a(audio: Blob, signal: AbortSignal) {
+  if (signal.aborted) throw new ApiError('canceled');
+  const bytes = new Uint8Array(await audio.arrayBuffer());
+  if (signal.aborted) throw new ApiError('canceled');
+
+  // The recorder writes AAC in MP4. Android's file provider can infer a different MIME type.
+  const boundary = `DayFlow-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const encoder = new TextEncoder();
+  const start = encoder.encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="audio"; filename="recording.m4a"\r\n` +
+    'Content-Type: audio/mp4\r\n\r\n',
+  );
+  const end = encoder.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(start.length + bytes.length + end.length);
+  body.set(start);
+  body.set(bytes, start.length);
+  body.set(end, start.length + bytes.length);
+  return { data: body.buffer, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
 export function createAssistantApi(client: ApiClient) {
   return {
     context: () => client.request({ path: '/me', decode: decodeContext }),
@@ -125,9 +145,8 @@ export function createAssistantApi(client: ApiClient) {
       path: '/assistant/messages', method: 'POST', body: input, timeoutMs: 40000,
       decode: (value) => decodeReply(value, input),
     }),
-    transcribe: (audio: Blob, signal: AbortSignal) => {
-      const multipart = new FormData();
-      multipart.append('audio', audio, 'recording.m4a');
+    transcribe: async (audio: Blob, signal: AbortSignal) => {
+      const multipart = await encodeM4a(audio, signal);
       return client.request({
         path: '/assistant/transcribe', method: 'POST', multipart, signal, timeoutMs: 40000,
         decode(value) {
