@@ -15,7 +15,10 @@ export type ApiOperation<T> = {
   path: `/${string}`;
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
+  multipart?: { data: ArrayBuffer; contentType: string };
   idempotencyKey?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
   decode: (body: unknown) => T;
 };
 
@@ -51,31 +54,39 @@ export function createApiClient(
   fetcher: Transport = expoFetch,
 ): ApiClient {
   return {
-    async request({ path, method = 'GET', body, idempotencyKey, decode }, { access, signal } = {}) {
+    async request(
+      { path, method = 'GET', body, multipart, idempotencyKey, signal, timeoutMs = 15000, decode },
+      { access, signal: accountSignal } = {},
+    ) {
       const pathname = path.split('?')[0];
       if (
         !path.startsWith('/') || path.startsWith('//') || /[\\#\s]/.test(path) ||
         /\/(?:\.|%2e){1,2}(?=\/|$)/i.test(pathname) ||
-        (idempotencyKey !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(idempotencyKey))
+        (idempotencyKey !== undefined && !/^[a-zA-Z0-9._:-]{1,128}$/.test(idempotencyKey)) ||
+        (multipart !== undefined && (method !== 'POST' || body !== undefined ||
+          !/^multipart\/form-data; boundary=[A-Za-z0-9-]{1,70}$/.test(multipart.contentType)))
       ) {
         throw new ApiError('protocol');
       }
-      if (signal?.aborted) throw new ApiError('canceled');
+      const canceled = () => signal?.aborted || accountSignal?.aborted;
+      if (canceled()) throw new ApiError('canceled');
 
       const controller = new AbortController();
       const abort = () => controller.abort();
       signal?.addEventListener('abort', abort);
-      const timeout = setTimeout(abort, 15000);
+      accountSignal?.addEventListener('abort', abort);
+      const timeout = setTimeout(abort, timeoutMs);
       try {
         const headers: Record<string, string> = { Accept: 'application/json' };
         if (access) headers.Authorization = `Bearer ${access}`;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
+        if (multipart) headers['Content-Type'] = multipart.contentType;
         if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey;
 
         const response = await fetcher(`${origin}/api/v1${path}`, {
           method,
           headers,
-          body: body === undefined ? undefined : JSON.stringify(body),
+          body: multipart?.data ?? (body === undefined ? undefined : JSON.stringify(body)),
           signal: controller.signal,
           credentials: 'omit',
           redirect: 'error',
@@ -100,12 +111,13 @@ export function createApiClient(
         }
         return decode(payload);
       } catch (error) {
-        if (signal?.aborted) throw new ApiError('canceled');
+        if (canceled()) throw new ApiError('canceled');
         if (error instanceof ApiError) throw error;
         throw new ApiError('network');
       } finally {
         clearTimeout(timeout);
         signal?.removeEventListener('abort', abort);
+        accountSignal?.removeEventListener('abort', abort);
       }
     },
   };

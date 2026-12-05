@@ -19,6 +19,7 @@ export type PlanCandidate = {
   risks: DeadlineRisk[];
   strategy?: string;
   explanation?: string;
+  diff?: { added: string[]; removed: string[]; moved: string[] };
   estimate_suggestion?: EstimateSuggestion;
 };
 
@@ -65,6 +66,14 @@ function distinct(ids: string[]): boolean {
   return new Set(ids).size === ids.length;
 }
 
+function decodeDiff(value: unknown): NonNullable<PlanCandidate['diff']> {
+  if (!isRecord(value) ||
+      !Array.isArray(value.added) || !value.added.every(isResourceId) ||
+      !Array.isArray(value.removed) || !value.removed.every(isResourceId) ||
+      !Array.isArray(value.moved) || !value.moved.every(isResourceId)) return protocolError();
+  return { added: value.added, removed: value.removed, moved: value.moved };
+}
+
 function decodeCandidate(value: unknown): PlanCandidate {
   if (!isRecord(value) || !isResourceId(value.id) || !Array.isArray(value.blocks) ||
       (value.study_minutes !== undefined && !isNonnegativeInteger(value.study_minutes)) ||
@@ -78,6 +87,7 @@ function decodeCandidate(value: unknown): PlanCandidate {
   return {
     id: value.id, blocks, study_minutes: value.study_minutes, high_focus_minutes: value.high_focus_minutes,
     strategy: value.strategy, explanation: value.explanation,
+    diff: value.diff === undefined ? undefined : decodeDiff(value.diff),
     unallocated: value.unallocated?.map(decodeUnallocated) ?? [],
     risks: value.risks?.map(decodeRisk) ?? [],
     estimate_suggestion: value.estimate_suggestion === undefined ? undefined : decodeEstimate(value.estimate_suggestion),

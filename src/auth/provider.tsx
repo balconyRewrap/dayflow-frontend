@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 
 import { createAccountApi } from '../api/account';
 import { apiOrigin, createApiClient } from '../api/client';
+import { purgeVoiceFiles } from '../study/voiceFiles';
 import { Session } from './session';
 import { createRefreshStorage } from './storage';
 
@@ -18,6 +19,7 @@ export function SessionProvider({ children }: PropsWithChildren) {
   });
 
   useEffect(() => {
+    purgeVoiceFiles();
     if (!session) return;
     void session.restore();
     const listener = AppState.addEventListener('change', (state) => {

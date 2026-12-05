@@ -86,3 +86,40 @@ it('rejects an invalid account timezone before it can reach local date rendering
   await expect(account.me('fixture-access', new AbortController().signal))
     .rejects.toMatchObject({ kind: 'protocol' });
 });
+
+it('preserves authenticated multipart transport and its explicit boundary', async () => {
+  const fetcher = jest.fn(async (_url: string, _init: FetchRequestInit) => response(200, {
+    transcript: 'short fixture',
+  }));
+  const client = createApiClient('https://dayflow.example.test', fetcher);
+  const multipart = { data: new ArrayBuffer(4), contentType: 'multipart/form-data; boundary=fixture' };
+  await client.request({ path: '/assistant/transcribe', method: 'POST', multipart, decode: (body) => body },
+    { access: 'fixture-access' });
+  expect(fetcher.mock.calls[0]).toEqual([
+    'https://dayflow.example.test/api/v1/assistant/transcribe',
+    expect.objectContaining({ method: 'POST', body: multipart.data, credentials: 'omit', redirect: 'error' }),
+  ]);
+  expect(fetcher.mock.calls[0][1].headers).toHaveProperty('Authorization', 'Bearer fixture-access');
+  expect(fetcher.mock.calls[0][1].headers).toHaveProperty('Content-Type', multipart.contentType);
+  await expect(client.request({
+    path: '/assistant/transcribe', method: 'POST', body: {}, multipart, decode: (body) => body,
+  })).rejects.toMatchObject({ kind: 'protocol' });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it.each(['account', 'recording'] as const)('aborts native upload when the %s scope closes', async (scope) => {
+  const account = new AbortController();
+  const recording = new AbortController();
+  let resolve!: (value: ReturnType<typeof response>) => void;
+  const fetcher = jest.fn((_url: string, _init: FetchRequestInit) =>
+    new Promise<ReturnType<typeof response>>((finish) => { resolve = finish; }));
+  const request = createApiClient('https://dayflow.example.test', fetcher).request({
+    path: '/assistant/transcribe', method: 'POST',
+    multipart: { data: new ArrayBuffer(4), contentType: 'multipart/form-data; boundary=fixture' },
+    signal: recording.signal, decode: (body) => body,
+  }, { access: 'fixture-access', signal: account.signal });
+  (scope === 'account' ? account : recording).abort();
+  expect(fetcher.mock.calls[0][1].signal?.aborted).toBe(true);
+  resolve(response(200, { transcript: 'late result' }));
+  await expect(request).rejects.toMatchObject({ kind: 'canceled' });
+});

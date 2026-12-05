@@ -97,6 +97,7 @@ export function TodayScreen({ account, session }: { account: Account; session: S
       </View>
       <StudyButton label="Availability and check-in" onPress={() => router.push('/day-setup')} />
       <StudyButton label="Plan a day" onPress={() => router.push('/plan')} />
+      <StudyButton label="Assistant" secondary onPress={() => router.push('/assistant')} />
       {view.status === 'loading' && <StudyLoading label="Loading today’s briefing…" />}
       {view.status === 'error' && <>
         <StudyMessage alert>Could not load today’s briefing. Check your connection and try again.</StudyMessage>
