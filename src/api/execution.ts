@@ -8,7 +8,11 @@ export type ExecutionTarget = { task_id: string } & (
   { plan_id?: never; block_id?: never } | { plan_id: string; block_id: string }
 );
 export type FinishOutcome = 'session_finished' | 'task_completed' | 'incomplete';
-export type FinishDetails = { outcome: FinishOutcome; remaining_minutes?: number };
+export type FinishDetails = { outcome: FinishOutcome } & (
+  { remaining_minutes?: number | null; preserve_remaining?: never } |
+  { preserve_remaining: true; remaining_minutes?: never }
+);
+export type SelfReportDetails = FinishDetails & { active_minutes: number; work_date: string };
 export type SessionStatus = 'active' | 'paused' | 'finished' | 'incomplete' | 'cancelled';
 export type StudySession = {
   id: string;
@@ -152,13 +156,13 @@ export function createExecutionApi(client: ApiClient) {
         return result;
       },
     }),
-    selfReport: (target: ExecutionTarget, details: FinishDetails & { active_minutes: number }, idempotencyKey: string) =>
+    selfReport: (target: ExecutionTarget, details: SelfReportDetails, idempotencyKey: string) =>
       client.request({
         path: '/sessions/self-reports', method: 'POST', body: { ...target, ...details }, idempotencyKey,
         decode: (value) => {
           const result = decodeSessionForTarget(value, target, 'self_reported');
           const status = details.outcome === 'incomplete' ? 'incomplete' : 'finished';
-          return result.status === status && result.active_minutes === details.active_minutes &&
+          return result.status === status && result.active_minutes === details.active_minutes && result.work_date === details.work_date &&
             result.completed_task === (details.outcome === 'task_completed') ? result : protocolError();
         },
       }),

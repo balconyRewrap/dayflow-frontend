@@ -7,16 +7,18 @@ import { createBriefingApi, type Briefing } from '../api/briefing';
 import { ApiError } from '../api/client';
 import {
   createExecutionApi, type ExecutionTarget, type FinishDetails, type FinishOutcome,
-  type ProgressAction, type StudySession,
+  type ProgressAction, type ProgressInput, type StudySession,
 } from '../api/execution';
+import type { DailyCheckIn, EnergyLevel } from '../api/study';
 import type { Session } from '../auth/session';
 import { toLocalDateTime, todayInTimeZone } from '../lib/datetime';
 import { deviceTimeZone, isCanceled, parseInteger } from './formValues';
+import { decodePendingStudyReport, type PendingStudyReport } from './pendingStudyReport';
 import { StudyButton, StudyChoice, StudyField, StudyLoading, StudyMessage, StudyPage } from './ui';
 
 type Snapshot = { current: StudySession | null; briefing: Briefing | null };
 type WriteReceipt = { session?: StudySession; current?: StudySession | null; message: string; offerReplan?: boolean; clearTarget?: boolean };
-type PendingWrite = { run: () => Promise<WriteReceipt> };
+type PendingWrite = { run: () => Promise<WriteReceipt>; clear?: () => Promise<void> };
 type FormMode = 'finish' | 'self-report' | 'progress';
 
 const finishOptions: { value: FinishOutcome; label: string }[] = [
@@ -29,6 +31,12 @@ const progressOptions: { value: ProgressAction; label: string }[] = [
   { value: 'need_more_time', label: 'Need more time' },
   { value: 'need_break', label: 'Need a break' },
   { value: 'harder_than_expected', label: 'Harder than expected' },
+  { value: 'energy_changed', label: 'Energy changed' },
+];
+const energyOptions: { value: EnergyLevel; label: string; budget: number }[] = [
+  { value: 'low', label: 'Low', budget: 60 },
+  { value: 'normal', label: 'Normal', budget: 120 },
+  { value: 'high', label: 'High', budget: 180 },
 ];
 
 function writeKey() {
@@ -54,6 +62,8 @@ export function ExecutionScreen({ account, session, initialTarget }: {
   const [error, setError] = useState('');
   const [form, setForm] = useState<{ mode: FormMode; reference: string } | null>(null);
   const [pending, setPending] = useState<PendingWrite | null>(null);
+  const [unreadableReport, setUnreadableReport] = useState<string | null>(null);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [receipt, setReceipt] = useState<WriteReceipt | null>(null);
   const focused = useRef(false);
   const lookup = useRef(0);
@@ -62,22 +72,50 @@ export function ExecutionScreen({ account, session, initialTarget }: {
   const pendingWrite = useRef(false);
   usePreventRemove(busy);
 
+  const selfReportAttempt = useCallback((saved: string, report: PendingStudyReport): PendingWrite => ({
+    async run() {
+      if (!await session.reservePendingStudyReport(account.id, saved)) throw new ApiError('http', 409);
+      const reported = await api.selfReport(report.target, report.details, report.key);
+      return {
+        session: reported, message: 'Reported study saved.', offerReplan: true,
+        clearTarget: report.details.outcome === 'task_completed',
+      };
+    },
+    clear: () => session.clearPendingStudyReport(account.id, saved),
+  }), [account.id, api, session]);
+
   const refresh = useCallback(async () => {
     const request = ++lookup.current;
     refreshing.current = true;
     setLoading(true);
     setLoadError(false);
     const date = todayInTimeZone(timezone);
-    const [current, briefing] = await Promise.allSettled([api.current(), briefingApi.briefing(date)]);
+    const [current, briefing, savedReport] = await Promise.allSettled([
+      api.current(), briefingApi.briefing(date), session.readPendingStudyReport(account.id),
+    ]);
     if (!focused.current || request !== lookup.current) return;
     refreshing.current = false;
+    setConfirmDiscard(false);
+    if (savedReport.status === 'fulfilled') {
+      let unreadable: string | null = null;
+      if (savedReport.value !== null) {
+        try {
+          const attempt = selfReportAttempt(savedReport.value, decodePendingStudyReport(savedReport.value));
+          pendingWrite.current = true;
+          setPending(attempt);
+          setError('Could not verify this action. Retry the same request to check its result.');
+        } catch {
+          unreadable = savedReport.value;
+        }
+      }
+      setUnreadableReport(unreadable);
+    }
     if (current.status === 'fulfilled') {
       setSnapshot({ current: current.value, briefing: briefing.status === 'fulfilled' ? briefing.value : null });
-    } else {
-      setLoadError(true);
     }
+    setLoadError(current.status === 'rejected' || savedReport.status === 'rejected');
     setLoading(false);
-  }, [api, briefingApi, timezone]);
+  }, [account.id, api, briefingApi, selfReportAttempt, session, timezone]);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;
@@ -98,14 +136,15 @@ export function ExecutionScreen({ account, session, initialTarget }: {
     ? briefing.plan.blocks.find(({ id, task_id, kind }) => id === target.block_id && task_id === target.task_id && kind === 'study')
     : undefined;
   const task = briefing?.tasks.find(({ id }) => id === target?.task_id);
-  const currentTitle = briefing?.tasks.find(({ id }) => id === current?.task_id)?.title ??
+  const currentTask = briefing?.tasks.find(({ id }) => id === current?.task_id);
+  const currentTitle = currentTask?.title ??
     briefing?.plan.blocks.find(({ task_id }) => task_id === current?.task_id)?.title ?? 'Study task';
   const validTarget = target && briefing && (target.block_id ? Boolean(block) : Boolean(task));
   const reference = current
     ? `${current.id}/${current.session_revision}`
     : `${briefing?.date}/${briefing?.plan.base_revision}/${target?.task_id}/${target?.block_id}`;
   const mode = form?.reference === reference ? form.mode : null;
-  const disabled = busy || loading || loadError || pending !== null;
+  const disabled = busy || loading || loadError || pending !== null || unreadableReport !== null;
 
   function setMode(mode: FormMode | null) {
     setForm(mode === null ? null : { mode, reference });
@@ -127,6 +166,7 @@ export function ExecutionScreen({ account, session, initialTarget }: {
     setError('');
     try {
       const saved = await attempt.run();
+      await attempt.clear?.();
       if (!focused.current) return;
       pendingWrite.current = false;
       setPending(null);
@@ -143,7 +183,17 @@ export function ExecutionScreen({ account, session, initialTarget }: {
       await refresh();
     } catch (failure) {
       if (!focused.current || isCanceled(failure)) return;
-      if (uncertainWrite(failure, retrying)) {
+      let uncertain = uncertainWrite(failure, retrying);
+      if (!uncertain && attempt.clear) {
+        try {
+          await attempt.clear();
+        } catch (cleanupFailure) {
+          if (!focused.current || isCanceled(cleanupFailure)) return;
+          uncertain = true;
+        }
+      }
+      if (!focused.current) return;
+      if (uncertain) {
         pendingWrite.current = true;
         setPending(attempt);
         setError('Could not verify this action. Retry the same request to check its result.');
@@ -171,6 +221,22 @@ export function ExecutionScreen({ account, session, initialTarget }: {
     void submit({ run: () => run(key) });
   }
 
+  async function discardUnreadableReport() {
+    if (!confirmDiscard || unreadableReport === null || writing.current || refreshing.current || !focused.current) return;
+    writing.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      await session.clearPendingStudyReport(account.id, unreadableReport);
+      if (focused.current) await refresh();
+    } catch (failure) {
+      if (!isCanceled(failure) && focused.current) setError('Could not clear the unreadable retry. Try again.');
+    } finally {
+      writing.current = false;
+      if (focused.current) setBusy(false);
+    }
+  }
+
   function transition(action: 'pause' | 'resume') {
     if (!current) return;
     write(async (key) => ({
@@ -189,16 +255,16 @@ export function ExecutionScreen({ account, session, initialTarget }: {
       }));
     } else if (mode === 'self-report' && activeMinutes !== undefined) {
       const selected = usableTarget();
-      if (selected) {
-        write(async (key) => ({
-          session: await api.selfReport(selected, { ...details, active_minutes: activeMinutes }, key),
-          message: 'Reported study saved.', offerReplan: canReplan, clearTarget,
-        }));
+      if (selected && briefing) {
+        const report = { key: writeKey(), target: selected, details: {
+          ...details, active_minutes: activeMinutes, work_date: briefing.date,
+        } };
+        void submit(selfReportAttempt(JSON.stringify(report), report));
       }
     }
   }
 
-  function progress(action: ProgressAction, minutes?: number) {
+  function progress(action: ProgressAction, minutes?: number, checkIn?: ProgressInput['check_in']) {
     const context = current
       ? { session_id: current.id, session_revision: current.session_revision }
       : usableTarget();
@@ -206,6 +272,7 @@ export function ExecutionScreen({ account, session, initialTarget }: {
     write(async (key) => {
       const result = await api.progress({
         ...context, action, ...(minutes === undefined ? {} : { remaining_minutes: minutes }),
+        ...(checkIn ? { check_in: checkIn } : {}),
       }, key);
       return {
         message: action === 'completed' ? 'Task completed.' : 'Progress saved.',
@@ -219,15 +286,23 @@ export function ExecutionScreen({ account, session, initialTarget }: {
     <StudyPage title="Study session">
       <StudyButton label="Back to Today" secondary disabled={busy} onPress={() => router.dismissTo('/')} />
       {loading && <StudyLoading label="Checking your study session…" />}
-      {loadError && <StudyMessage alert>Could not check the current session. Reconnect and refresh before recording any changes.</StudyMessage>}
+      {loadError && <StudyMessage alert>Could not check the current session or saved report. Reconnect and refresh before recording any changes.</StudyMessage>}
       {!!error && <StudyMessage alert>{error}</StudyMessage>}
+      {unreadableReport !== null && <View style={styles.section}>
+        <StudyMessage alert>A saved study report could not be read. The server may already have counted it.</StudyMessage>
+        {confirmDiscard ? <>
+          <StudyMessage>Clearing this retry removes it from this device. Avoid entering the same study time again.</StudyMessage>
+          <StudyButton label="Confirm clear unreadable retry" disabled={busy || loading} onPress={() => void discardUnreadableReport()} />
+          <StudyButton label="Keep retry" secondary disabled={busy} onPress={() => setConfirmDiscard(false)} />
+        </> : <StudyButton label="Clear unreadable retry" secondary disabled={busy || loading} onPress={() => setConfirmDiscard(true)} />}
+      </View>}
       {pending
-        ? <StudyButton label="Retry same study action" disabled={busy || loading} onPress={() => void submit(pending, true)} />
+        ? <StudyButton label="Retry same study action" disabled={busy || loading || unreadableReport !== null} onPress={() => void submit(pending, true)} />
         : <StudyButton label="Refresh study state" secondary disabled={loading || busy} onPress={() => void refresh()} />}
       {receipt && <View style={styles.section}>
         <StudyMessage>{receipt.message}</StudyMessage>
         {receipt.session && <SessionFacts session={receipt.session} />}
-        {receipt.offerReplan && <StudyButton label="Review replan" secondary disabled={disabled}
+        {receipt.offerReplan && Boolean(briefing?.plan.id) && <StudyButton label="Review replan" secondary disabled={disabled}
           onPress={() => router.push({ pathname: '/plan', params: { replanDate: todayInTimeZone(timezone) } })} />}
       </View>}
       {current && <View style={styles.section}>
@@ -275,7 +350,7 @@ export function ExecutionScreen({ account, session, initialTarget }: {
         )}
       </View>}
       {mode && (current || validTarget) && <ExecutionForm key={`${mode}/${reference}`} mode={mode}
-        remaining={current?.remaining_minutes ?? task?.remaining_minutes}
+        checkIn={briefing?.check_in}
         allowCompletion={!current} allowNotStarted={!current && Boolean(block)} disabled={disabled}
         onCancel={() => setMode(null)} onFinish={finish} onProgress={progress} />}
     </StudyPage>
@@ -304,42 +379,57 @@ function SessionFacts({ session }: { session: StudySession }) {
   );
 }
 
-function ExecutionForm({ mode, remaining, allowCompletion, allowNotStarted, disabled, onCancel, onFinish, onProgress }: {
+function ExecutionForm({ mode, checkIn, allowCompletion, allowNotStarted, disabled, onCancel, onFinish, onProgress }: {
   mode: FormMode;
-  remaining: number | null | undefined;
+  checkIn: DailyCheckIn | null | undefined;
   allowCompletion: boolean;
   allowNotStarted: boolean;
   disabled: boolean;
   onCancel: () => void;
   onFinish: (details: FinishDetails, activeMinutes?: number) => void;
-  onProgress: (action: ProgressAction, minutes?: number) => void;
+  onProgress: (action: ProgressAction, minutes?: number, checkIn?: ProgressInput['check_in']) => void;
 }) {
   const [outcome, setOutcome] = useState<FinishOutcome>('session_finished');
   const [action, setAction] = useState<ProgressAction>('on_track');
-  const [remainingText, setRemainingText] = useState(mode !== 'progress' && remaining != null ? String(remaining) : '');
+  const [remainingText, setRemainingText] = useState<string | null>(null);
   const [actualText, setActualText] = useState('');
+  const [energy, setEnergy] = useState<EnergyLevel>(checkIn?.energy ?? 'normal');
+  const [budgetText, setBudgetText] = useState(String(checkIn?.high_focus_minutes ?? 120));
   const [error, setError] = useState('');
   const showRemaining = mode === 'progress'
     ? action === 'need_more_time' || action === 'harder_than_expected'
     : outcome !== 'task_completed';
   const submittingProgress = mode === 'progress';
+  const changingEnergy = submittingProgress && action === 'energy_changed';
 
   function save() {
     setError('');
-    const minutes = showRemaining && remainingText.trim() ? parseInteger(remainingText) : undefined;
+    const minutes = showRemaining && remainingText?.trim() ? parseInteger(remainingText) : undefined;
     if (minutes === null || (minutes !== undefined && minutes > 14_400)) {
       setError('Enter whole remaining minutes between 0 and 14400, or leave them blank.');
       return;
     }
     if (submittingProgress) {
-      onProgress(action, minutes);
+      if (changingEnergy) {
+        const budget = parseInteger(budgetText);
+        if (budget === null || budget > 1440) {
+          setError('High-focus minutes must be a whole number from 0 to 1,440.');
+          return;
+        }
+        onProgress(action, undefined, { energy, high_focus_minutes: budget });
+      } else {
+        onProgress(action, minutes);
+      }
     } else {
       const activeMinutes = mode === 'self-report' ? parseInteger(actualText) : undefined;
       if (activeMinutes === null || (activeMinutes !== undefined && (activeMinutes < 1 || activeMinutes > 1440))) {
         setError('Enter the actual whole minutes you studied, between 1 and 1440.');
         return;
       }
-      onFinish({ outcome, ...(minutes === undefined ? {} : { remaining_minutes: minutes }) }, activeMinutes);
+      const details: FinishDetails = showRemaining
+        ? remainingText === null ? { outcome, preserve_remaining: true } : { outcome, remaining_minutes: minutes ?? null }
+        : { outcome };
+      onFinish(details, activeMinutes);
     }
   }
 
@@ -356,8 +446,23 @@ function ExecutionForm({ mode, remaining, allowCompletion, allowNotStarted, disa
         : <StudyChoice label="What finished?" value={outcome} onChange={setOutcome} options={finishOptions} disabled={disabled} />}
       {mode === 'self-report' && <StudyField label="Actual study minutes" keyboardType="number-pad"
         value={actualText} onChangeText={setActualText} editable={!disabled} maxLength={4} />}
+      {changingEnergy && <>
+        <StudyChoice label="Current energy" value={energy} options={energyOptions} disabled={disabled}
+          onChange={(value) => {
+            setEnergy(value);
+            setBudgetText(String(energyOptions.find((option) => option.value === value)!.budget));
+          }} />
+        <StudyField label="High-focus minutes" keyboardType="number-pad"
+          value={budgetText} onChangeText={setBudgetText} editable={!disabled} maxLength={4} />
+      </>}
       {showRemaining && <StudyField label="Remaining minutes (optional)" keyboardType="number-pad"
-        value={remainingText} onChangeText={setRemainingText} editable={!disabled} maxLength={5} />}
+        value={remainingText ?? ''} onChangeText={setRemainingText} editable={!disabled} maxLength={5}
+        placeholder={!submittingProgress && remainingText === null ? 'Keep current estimate' : undefined} />}
+      {showRemaining && !submittingProgress && <>
+        {remainingText !== null && !remainingText.trim() && <StudyMessage>The remaining estimate will be cleared.</StudyMessage>}
+        <StudyButton label={remainingText === null ? 'Clear remaining estimate' : 'Keep current estimate'} secondary disabled={disabled}
+          onPress={() => setRemainingText(remainingText === null ? '' : null)} />
+      </>}
       {!!error && <StudyMessage alert>{error}</StudyMessage>}
       <StudyButton label={submittingProgress ? 'Save progress' : 'Save study outcome'} onPress={save} disabled={disabled} />
       <StudyButton label="Cancel report" secondary onPress={onCancel} disabled={disabled} />

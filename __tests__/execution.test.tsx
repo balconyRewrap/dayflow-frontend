@@ -8,13 +8,15 @@ import type { Briefing, PlanBlock } from '../src/api/briefing';
 import { ApiError, type ApiClient, type ApiOperation } from '../src/api/client';
 import type { ExecutionTarget, StudySession } from '../src/api/execution';
 import { Session } from '../src/auth/session';
-import { todayInTimeZone } from '../src/lib/datetime';
+import type { RefreshStorage } from '../src/auth/storage';
+import * as calendar from '../src/lib/datetime';
 import { ExecutionScreen } from '../src/study/ExecutionScreen';
 import { PlanScreen } from '../src/study/PlanScreen';
 
 const account: Account = {
   id: '36a02e24-985f-4dcf-95bd-99b90774d58c', email: 'person@example.test', timezone: 'UTC', planning_revision: 4,
 };
+const otherAccount: Account = { ...account, id: '36a02e24-985f-4dcf-95bd-99b90774d58d', email: 'other@example.test' };
 const taskId = '406db858-a6fb-40ea-a5a3-4f61f8e0456a';
 const planId = '360e8c89-c206-4cee-b806-3b52015c23da';
 const blockId = '7f0ab3e3-e6dd-4004-8eb6-051593ebde0e';
@@ -25,7 +27,7 @@ const reportId = 'dd068bf5-e703-4dc2-a352-f44d981e6845';
 const proposalId = 'ccfb8f30-7ad3-4404-a327-212d4256d53d';
 const candidateId = '20afa199-d3bd-488b-b4d3-821fea173e2d';
 const target = { task_id: taskId, block_id: blockId, plan_id: planId };
-const date = todayInTimeZone('UTC');
+const date = calendar.todayInTimeZone('UTC');
 const time = (local: string) => `${date}T${local}:00Z`;
 const block: PlanBlock = {
   id: blockId, task_id: taskId, title: 'Review economics', kind: 'study', load: 'high',
@@ -52,33 +54,44 @@ function briefing(revision = 4, blocks = [past, block, locked]): Briefing {
   };
 }
 
-async function login(handler: (op: ApiOperation<unknown>) => unknown | Promise<unknown>) {
+function fixtureStorage(): RefreshStorage {
+  let saved: { accountId: string; report: string } | undefined;
+  return {
+    read: async () => null, write: async () => undefined, clear: async () => { saved = undefined; },
+    hasPendingLogout: () => false, markLogoutPending: () => undefined,
+    pendingReport: {
+      read: async (accountId) => saved?.accountId === accountId ? saved.report : null,
+      write: async (accountId, report) => { saved = { accountId, report }; },
+      clear: async () => { saved = undefined; },
+    },
+  };
+}
+
+async function login(handler: (op: ApiOperation<unknown>) => unknown | Promise<unknown>,
+  storage = fixtureStorage(), signedInAccount = account) {
   const accountApi: AccountApi = {
     register: async () => undefined, login: async () => ({ access: 'access', refresh: 'refresh' }),
-    logout: async () => undefined, refresh: async () => ({ access: 'access', refresh: 'refresh' }), me: async () => account,
+    logout: async () => undefined, refresh: async () => ({ access: 'access', refresh: 'refresh' }), me: async () => signedInAccount,
   };
   const api: ApiClient = {
     async request({ decode, ...operation }) {
       return decode(await handler({ ...operation, decode: (body) => body }));
     },
   };
-  const session = new Session(api, accountApi, {
-    read: async () => null, write: async () => undefined, clear: async () => undefined,
-    hasPendingLogout: () => false, markLogoutPending: () => undefined,
-  });
+  const session = new Session(api, accountApi, storage);
   await session.restore();
-  await session.signIn({ email: account.email, password: 'fixture' });
+  await session.signIn({ email: signedInAccount.email, password: 'fixture' });
   return session;
 }
 
-function renderExecution(session: Session, initialTarget: ExecutionTarget = target) {
+function renderExecution(session: Session, initialTarget: ExecutionTarget = target, signedInAccount = account) {
   function ReplanRoute() {
     const { replanDate } = useLocalSearchParams<{ replanDate?: string }>();
-    return <PlanScreen account={account} session={session} replanDate={replanDate} />;
+    return <PlanScreen account={signedInAccount} session={session} replanDate={replanDate} />;
   }
   return renderRouter({
     _layout: () => <Stack screenOptions={{ headerShown: false, animation: 'none' }} />,
-    index: () => <ExecutionScreen account={account} session={session} initialTarget={initialTarget} />,
+    index: () => <ExecutionScreen account={signedInAccount} session={session} initialTarget={initialTarget} />,
     plan: ReplanRoute,
   });
 }
@@ -227,8 +240,97 @@ it('blocks execution while offline and accepts only explicitly entered self-repo
   expect(screen.getByText('Remaining work · 23 min')).toBeTruthy();
   expect(screen.getByText('Session ended incomplete.')).toBeTruthy();
   expect(writes.mock.calls).toEqual([['/sessions/self-reports', {
-    ...target, outcome: 'incomplete', active_minutes: 17, remaining_minutes: 23,
+    ...target, outcome: 'incomplete', active_minutes: 17, remaining_minutes: 23, work_date: date,
   }, expect.any(String)]]);
+}, 20_000);
+
+it('retries the same self-report after a lost response and restart on a different day', async () => {
+  const clock = jest.spyOn(calendar, 'todayInTimeZone').mockReturnValue(date);
+  const storage = fixtureStorage();
+  const writtenReports = new Map<string, StudySession>();
+  const writes = jest.fn();
+  const handler = (operation: ApiOperation<unknown>) => {
+    record(operation, writes);
+    if (operation.path === '/sessions/current') return { session: null };
+    if (operation.path.startsWith('/briefing/')) {
+      const currentDay = operation.path.slice('/briefing/'.length);
+      const base = briefing();
+      return { ...base, date: currentDay, plan: { ...base.plan, date: currentDay } };
+    }
+    if (operation.path === '/sessions/self-reports' && operation.idempotencyKey) {
+      const saved = writtenReports.get(operation.idempotencyKey);
+      if (saved) return saved;
+      writtenReports.set(operation.idempotencyKey, studyState({ id: reportId, source: 'self_reported', status: 'finished',
+        active_minutes: 17, started_at: null, started_late: null, remaining_minutes: 75 }));
+      throw new ApiError('network');
+    }
+    throw new Error(`Unexpected operation ${operation.path}`);
+  };
+  try {
+    const first = await renderExecution(await login(handler, storage));
+    await screen.findByRole('button', { name: 'Log study time' });
+    await press('Log study time');
+    await fireEvent.changeText(screen.getByLabelText('Actual study minutes'), '17');
+    await press('Save study outcome');
+    await screen.findByRole('button', { name: 'Retry same study action' });
+    expect(writtenReports.size).toBe(1);
+    await first.unmount();
+
+    const tomorrow = new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+    clock.mockReturnValue(tomorrow);
+    const other = await renderExecution(await login(handler, storage, otherAccount), { task_id: taskId }, otherAccount);
+    await screen.findByRole('button', { name: 'Log study time' });
+    expect(screen.queryByRole('button', { name: 'Retry same study action' })).toBeNull();
+    await other.unmount();
+
+    const restored = await login(handler, storage);
+    await renderExecution(restored, { task_id: taskId });
+    await screen.findByRole('button', { name: 'Retry same study action' });
+    expect(screen.queryByRole('button', { name: 'Log study time' })).toBeNull();
+    await press('Retry same study action');
+    await screen.findByText('17 min self-reported study');
+    expect(writes.mock.calls).toEqual([
+      ['/sessions/self-reports', { ...target, outcome: 'session_finished', preserve_remaining: true,
+        active_minutes: 17, work_date: date }, expect.any(String)],
+      writes.mock.calls[0],
+    ]);
+    expect(writtenReports.size).toBe(1);
+    await expect(restored.readPendingStudyReport(account.id)).resolves.toBeNull();
+    await expect(restored.reservePendingStudyReport(account.id, 'logout erase fixture')).resolves.toBe(true);
+    await restored.signOut();
+    await expect(storage.pendingReport?.read(account.id)).resolves.toBeNull();
+  } finally {
+    clock.mockRestore();
+  }
+}, 20_000);
+
+it('blocks study writes for an unreadable saved report until a user acknowledges the unknown outcome', async () => {
+  const writes = jest.fn();
+  const storage = fixtureStorage();
+  const session = await login((operation) => {
+    record(operation, writes);
+    switch (operation.path) {
+      case '/sessions/current': return { session: null };
+      case `/briefing/${date}`: return briefing();
+      default: throw new Error(`Unexpected operation ${operation.path}`);
+    }
+  }, storage);
+  const unreadable = '{"key":"incomplete fixture"';
+  await expect(session.reservePendingStudyReport(account.id, unreadable)).resolves.toBe(true);
+  await renderExecution(session);
+  await screen.findByText('A saved study report could not be read. The server may already have counted it.');
+  expect(button('Log study time')).toBeDisabled();
+  expect(screen.queryByRole('button', { name: 'Retry same study action' })).toBeNull();
+  await press('Clear unreadable retry');
+  expect(screen.getByText(/Avoid entering the same study time again/)).toBeTruthy();
+  await press('Keep retry');
+  expect(button('Log study time')).toBeDisabled();
+  await expect(session.readPendingStudyReport(account.id)).resolves.toBe(unreadable);
+  await press('Clear unreadable retry');
+  await press('Confirm clear unreadable retry');
+  await waitFor(() => expect(button('Log study time')).toBeEnabled());
+  await expect(session.readPendingStudyReport(account.id)).resolves.toBeNull();
+  expect(writes).not.toHaveBeenCalled();
 }, 20_000);
 
 it('discards an unsaved outcome form when the server session changes while the app is backgrounded', async () => {
@@ -263,18 +365,22 @@ it('discards an unsaved outcome form when the server session changes while the a
 
 it('records extra time independently and confirms only an explicit replan preserving fixed blocks', async () => {
   const writes = jest.fn();
-  let current = studyState();
+  const current = studyState();
   let revision = 4;
+  let remainder = 60;
   let blocks = [past, block, locked];
   const moved = { ...block, start: time('11:00'), end: time('11:45') };
   const session = await login((operation) => {
     record(operation, writes);
     switch (operation.path) {
-      case '/sessions/current': return { session: current };
-      case `/briefing/${date}`: return briefing(revision, blocks);
+      case '/sessions/current': return { session: { ...current, base_revision: revision } };
+      case `/briefing/${date}`: {
+        const base = briefing(revision, blocks);
+        return { ...base, tasks: [{ ...base.tasks[0], remaining_minutes: remainder }] };
+      }
       case '/progress-check-ins':
-        current = { ...current, remaining_minutes: 90, session_revision: 2, base_revision: ++revision };
-        return { id: reportId, action: 'need_more_time', hints: ['extend', 'replan'], session: current };
+        remainder = 90;
+        return { id: reportId, action: 'need_more_time', hints: ['extend', 'replan'], session: { ...current, base_revision: ++revision } };
       case '/me': return { provider_processing_acknowledged: true };
       case '/plans/replan': return { kind: 'proposal', message: '', proposal: {
         id: proposalId, status: 'pending', date, timezone: 'UTC', base_revision: revision,
@@ -312,6 +418,105 @@ it('records extra time independently and confirms only an explicit replan preser
   expect(writes).toHaveBeenLastCalledWith(`/proposals/${proposalId}/confirm`,
     { candidate_id: candidateId, late_task_ids: [] }, `confirm-${proposalId}-${candidateId}`);
   expect(blocks).toEqual([past, moved, locked]);
+}, 20_000);
+
+it('preserves the latest task remainder when finishing after a progress report leaves the session snapshot stale', async () => {
+  let current: StudySession | null = studyState({ remaining_minutes: 30 });
+  let remaining = 30;
+  const writes = jest.fn();
+  const currentTask = () => ({ ...briefing().tasks[0], remaining_minutes: remaining });
+  const session = await login((operation) => {
+    record(operation, writes);
+    switch (operation.path) {
+      case '/sessions/current': return { session: current };
+      case `/briefing/${date}`: return { ...briefing(), tasks: [currentTask()] };
+      case '/progress-check-ins':
+        remaining = 55;
+        return { id: reportId, action: 'need_more_time', hints: ['replan'], session: current };
+      case `/sessions/${sessionId}/finish`: {
+        const request = operation.body as { preserve_remaining?: boolean; remaining_minutes?: number };
+        if (!request.preserve_remaining) remaining = request.remaining_minutes ?? 0;
+        current = null;
+        return studyState({ status: 'finished', session_revision: 2, ended_at: time('10:15'), remaining_minutes: remaining });
+      }
+      default: throw new Error(`Unexpected operation ${operation.path}`);
+    }
+  });
+  await renderExecution(session, { task_id: lockId });
+  await screen.findByRole('button', { name: 'Report progress' });
+  await press('Report progress');
+  await fireEvent.press(screen.getByRole('radio', { name: 'Need more time' }));
+  await fireEvent.changeText(screen.getByLabelText('Remaining minutes (optional)'), '55');
+  await press('Save progress');
+  await screen.findByText('Progress saved.');
+  await waitFor(() => expect(button('Finish session')).toBeEnabled());
+  await press('Finish session');
+  expect(screen.getByPlaceholderText('Keep current estimate')).toBeTruthy();
+  expect(current?.remaining_minutes).toBe(30);
+  expect(remaining).toBe(55);
+  remaining = 65; // A second client writes after the form has been opened.
+  await press('Save study outcome');
+  await screen.findByText('Remaining work · 65 min');
+  expect(writes).toHaveBeenLastCalledWith(`/sessions/${sessionId}/finish`, {
+    session_revision: 1, outcome: 'session_finished', preserve_remaining: true,
+  }, expect.any(String));
+  expect(remaining).toBe(65);
+}, 20_000);
+
+it('sends an explicit null only after the user chooses to clear the remaining estimate', async () => {
+  let current: StudySession | null = studyState();
+  const writes = jest.fn();
+  const session = await login((operation) => {
+    record(operation, writes);
+    switch (operation.path) {
+      case '/sessions/current': return { session: current };
+      case `/briefing/${date}`: return briefing();
+      case `/sessions/${sessionId}/finish`:
+        current = null;
+        return studyState({ status: 'finished', session_revision: 2, ended_at: time('10:15'), remaining_minutes: null });
+      default: throw new Error(`Unexpected operation ${operation.path}`);
+    }
+  });
+  await renderExecution(session);
+  await screen.findByRole('button', { name: 'Finish session' });
+  await press('Finish session');
+  await press('Clear remaining estimate');
+  expect(screen.getByText('The remaining estimate will be cleared.')).toBeTruthy();
+  expect(writes).not.toHaveBeenCalled();
+  await press('Save study outcome');
+  await screen.findByText('Session saved.');
+  expect(writes).toHaveBeenLastCalledWith(`/sessions/${sessionId}/finish`, {
+    session_revision: 1, outcome: 'session_finished', remaining_minutes: null,
+  }, expect.any(String));
+}, 20_000);
+
+it('sends an energy change with an explicit high-focus budget and leaves replanning optional', async () => {
+  const writes = jest.fn();
+  const current = studyState();
+  const session = await login((operation) => {
+    record(operation, writes);
+    switch (operation.path) {
+      case '/sessions/current': return { session: current };
+      case `/briefing/${date}`: return { ...briefing(), check_in: { day: date, energy: 'normal', high_focus_minutes: 80 } };
+      case '/progress-check-ins': return { id: reportId, action: 'energy_changed', hints: ['replan'], session: current };
+      default: throw new Error(`Unexpected operation ${operation.path}`);
+    }
+  });
+  await renderExecution(session);
+  await screen.findByRole('button', { name: 'Report progress' });
+  await press('Report progress');
+  await fireEvent.press(screen.getByRole('radio', { name: 'Energy changed' }));
+  await fireEvent.press(screen.getByRole('radio', { name: 'Low' }));
+  await fireEvent.changeText(screen.getByLabelText('High-focus minutes'), '1500');
+  await press('Save progress');
+  expect(screen.getByText('High-focus minutes must be a whole number from 0 to 1,440.')).toBeTruthy();
+  expect(writes).not.toHaveBeenCalled();
+  await fireEvent.changeText(screen.getByLabelText('High-focus minutes'), '45');
+  await press('Save progress');
+  await screen.findByText('Progress saved.');
+  await waitFor(() => expect(button('Review replan')).toBeEnabled());
+  expect(writes.mock.calls).toEqual([['/progress-check-ins', { session_id: sessionId, session_revision: 1,
+    action: 'energy_changed', check_in: { energy: 'low', high_focus_minutes: 45 } }, expect.any(String)]]);
 }, 20_000);
 
 it('clears the selected target on whole-task completion and skips foreground refresh while a retry is pending', async () => {

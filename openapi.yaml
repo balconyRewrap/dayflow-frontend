@@ -1476,6 +1476,10 @@ components:
           maximum: 14400
           minimum: 0
           nullable: true
+        preserve_remaining:
+          type: boolean
+          description: When true, snapshot the task's current remaining minutes at
+            commit. Use for an open task and omit remaining_minutes.
         session_revision:
           type: integer
           minimum: 1
@@ -2168,6 +2172,10 @@ components:
           maximum: 14400
           minimum: 0
           nullable: true
+        preserve_remaining:
+          type: boolean
+          description: When true, snapshot the task's current remaining minutes at
+            commit. Use for an open task and omit remaining_minutes.
         task_id:
           type: string
           format: uuid
