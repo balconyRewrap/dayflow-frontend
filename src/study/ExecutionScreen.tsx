@@ -12,6 +12,10 @@ import {
 import type { DailyCheckIn, EnergyLevel } from '../api/study';
 import type { Session } from '../auth/session';
 import { toLocalDateTime, todayInTimeZone } from '../lib/datetime';
+import {
+  isStaleNotificationAction, NOTIF_ACTION_COMPLETED, NOTIF_ACTION_NEED_MORE_TIME, NOTIF_ACTION_ON_TRACK,
+} from '../notifications/scheduler';
+import { syncNotificationsForPlan } from '../notifications/sync';
 import { deviceTimeZone, isCanceled, parseInteger } from './formValues';
 import { decodePendingStudyReport, type PendingStudyReport } from './pendingStudyReport';
 import { StudyButton, StudyChoice, StudyField, StudyLoading, StudyMessage, StudyPage } from './ui';
@@ -48,8 +52,16 @@ function uncertainWrite(failure: unknown, retrying: boolean) {
     (failure.status ?? 0) >= 500 || (retrying && failure.status === 429);
 }
 
-export function ExecutionScreen({ account, session, initialTarget }: {
-  account: Account; session: Session; initialTarget?: ExecutionTarget;
+export type NotificationPrompt = {
+  notificationId: string;
+  action: string;
+  planRevision?: number;
+  sessionId?: string;
+  sessionRevision?: number;
+};
+
+export function ExecutionScreen({ account, session, initialTarget, notificationPrompt }: {
+  account: Account; session: Session; initialTarget?: ExecutionTarget; notificationPrompt?: NotificationPrompt;
 }) {
   const api = useMemo(() => createExecutionApi(session), [session]);
   const briefingApi = useMemo(() => createBriefingApi(session), [session]);
@@ -70,6 +82,7 @@ export function ExecutionScreen({ account, session, initialTarget }: {
   const refreshing = useRef(true);
   const writing = useRef(false);
   const pendingWrite = useRef(false);
+  const handledPromptId = useRef<string | null>(null);
   usePreventRemove(busy);
 
   const selfReportAttempt = useCallback((saved: string, report: PendingStudyReport): PendingWrite => ({
@@ -111,11 +124,71 @@ export function ExecutionScreen({ account, session, initialTarget }: {
       setUnreadableReport(unreadable);
     }
     if (current.status === 'fulfilled') {
-      setSnapshot({ current: current.value, briefing: briefing.status === 'fulfilled' ? briefing.value : null });
+      const nextBriefing = briefing.status === 'fulfilled' ? briefing.value : null;
+      setSnapshot({ current: current.value, briefing: nextBriefing });
+      if (nextBriefing?.plan) {
+        const taskTitles = new Map(nextBriefing.tasks.map((item) => [item.id, item.title]));
+        void syncNotificationsForPlan(account.id, session, {
+          plan: nextBriefing.plan, studySession: current.value, taskTitles,
+        });
+      }
+      if (notificationPrompt && handledPromptId.current !== notificationPrompt.notificationId) {
+        handledPromptId.current = notificationPrompt.notificationId;
+        const stale = isStaleNotificationAction({
+          kind: 'study',
+          dedupeKey: '',
+          accountId: account.id,
+          taskId: initialTarget?.task_id,
+          planId: initialTarget?.plan_id,
+          planRevision: notificationPrompt.planRevision,
+          sessionId: notificationPrompt.sessionId,
+          sessionRevision: notificationPrompt.sessionRevision,
+        }, {
+          accountId: account.id,
+          currentPlanId: nextBriefing?.plan.id,
+          currentPlanRevision: nextBriefing?.plan.revision ?? undefined,
+          currentSession: current.value,
+        });
+        if (stale) {
+          setError('This reminder is outdated for the current plan or session.');
+        } else if (notificationPrompt.action === NOTIF_ACTION_ON_TRACK) {
+          const context = current.value
+            ? { session_id: current.value.id, session_revision: current.value.session_revision }
+            : initialTarget;
+          if (context) {
+            const key = `notif-${notificationPrompt.notificationId}-${NOTIF_ACTION_ON_TRACK}`;
+            const attempt: PendingWrite = {
+              async run() {
+                const result = await api.progress({
+                  ...context,
+                  action: 'on_track',
+                  ...(notificationPrompt.planRevision !== undefined ? { reminder_revision: notificationPrompt.planRevision } : {}),
+                }, key);
+                return {
+                  message: 'Progress saved.',
+                  offerReplan: result.hints.includes('replan') && Boolean(nextBriefing?.plan.id),
+                };
+              },
+            };
+            pendingWrite.current = true;
+            setPending(attempt);
+          }
+        } else if (notificationPrompt.action === NOTIF_ACTION_COMPLETED) {
+          const nextRef = current.value
+            ? `${current.value.id}/${current.value.session_revision}`
+            : `${nextBriefing?.date}/${nextBriefing?.plan.base_revision}/${initialTarget?.task_id}/${initialTarget?.block_id}`;
+          setForm({ mode: current.value ? 'finish' : 'self-report', reference: nextRef });
+        } else if (notificationPrompt.action === NOTIF_ACTION_NEED_MORE_TIME) {
+          const nextRef = current.value
+            ? `${current.value.id}/${current.value.session_revision}`
+            : `${nextBriefing?.date}/${nextBriefing?.plan.base_revision}/${initialTarget?.task_id}/${initialTarget?.block_id}`;
+          setForm({ mode: 'progress', reference: nextRef });
+        }
+      }
     }
     setLoadError(current.status === 'rejected' || savedReport.status === 'rejected');
     setLoading(false);
-  }, [account.id, api, briefingApi, selfReportAttempt, session, timezone]);
+  }, [account.id, api, briefingApi, initialTarget, notificationPrompt, selfReportAttempt, session, timezone]);
 
   useFocusEffect(useCallback(() => {
     focused.current = true;

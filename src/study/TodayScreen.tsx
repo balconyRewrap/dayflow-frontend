@@ -9,6 +9,7 @@ import {
 import type { StudyTask } from '../api/study';
 import type { Session } from '../auth/session';
 import { todayInTimeZone, toApiInstant, toLocalDateTime } from '../lib/datetime';
+import { syncNotificationsForPlan } from '../notifications/sync';
 import { deviceTimeZone, isCanceled } from './formValues';
 import { StudyButton, StudyLoading, StudyMessage, StudyPage } from './ui';
 
@@ -51,19 +52,26 @@ export function TodayScreen({ account, session }: { account: Account; session: S
       if (!active || generation !== request) return;
       setView({ status: 'ready', briefing });
       scheduleRefresh(date, requestedAt, briefing);
+      const taskTitles = new Map(briefing.tasks.map((task) => [task.id, task.title]));
 
-      if (!briefing.plan.blocks.some((block) => block.kind === 'study')) return;
+      if (!briefing.plan.blocks.some((block) => block.kind === 'study')) {
+        void syncNotificationsForPlan(account.id, session, { plan: briefing.plan, taskTitles });
+        return;
+      }
       try {
         const progress = await api.timelineProgress(date);
         if (!active || generation !== request) return;
         if (progress.plan_id === briefing.plan.id && progress.plan_revision === briefing.plan.revision) {
           setView({ status: 'ready', briefing, progress });
+          void syncNotificationsForPlan(account.id, session, { plan: briefing.plan, progress, taskTitles });
         } else {
           setView({ status: 'ready', briefing, progressUnavailable: true });
+          void syncNotificationsForPlan(account.id, session, { plan: briefing.plan, taskTitles });
         }
       } catch (error) {
         if (active && generation === request && !isCanceled(error)) {
           setView({ status: 'ready', briefing, progressUnavailable: true });
+          void syncNotificationsForPlan(account.id, session, { plan: briefing.plan, taskTitles });
         }
       }
     }
@@ -87,7 +95,7 @@ export function TodayScreen({ account, session }: { account: Account; session: S
       clearTimeout(refreshTimer);
       subscription.remove();
     };
-  }, [api, timezone]));
+  }, [account.id, api, session, timezone]));
 
   return (
     <StudyPage title="Today">
