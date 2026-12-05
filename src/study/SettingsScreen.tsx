@@ -6,6 +6,7 @@ import type { Account } from '../api/account';
 import { ApiError } from '../api/client';
 import { createPreferencesApi, type Preferences } from '../api/preferences';
 import type { Session } from '../auth/session';
+import { reconcileNotifications } from '../notifications/scheduler';
 import { deviceTimeZone, isCanceled } from './formValues';
 import { StudyButton, StudyChoice, StudyField, StudyLoading, StudyMessage, StudyPage } from './ui';
 
@@ -40,7 +41,7 @@ export function SettingsScreen({ account, session }: { account: Account; session
           setAttempt((current) => current + 1);
         }} />
       </>}
-      {prefs !== null && prefs !== 'error' && <PreferencesForm initial={prefs} api={api} onMutatingChange={setMutating} />}
+      {prefs !== null && prefs !== 'error' && <PreferencesForm accountId={account.id} initial={prefs} api={api} onMutatingChange={setMutating} />}
       <StudyButton label="Sign out" secondary disabled={mutating} onPress={() => void session.signOut()} />
     </StudyPage>
   );
@@ -54,8 +55,8 @@ function displayTime(value: string | null) {
 }
 
 function PreferencesForm({
-  initial, api, onMutatingChange,
-}: { initial: Preferences; api: PreferencesApi; onMutatingChange: (mutating: boolean) => void }) {
+  accountId, initial, api, onMutatingChange,
+}: { accountId: string; initial: Preferences; api: PreferencesApi; onMutatingChange: (mutating: boolean) => void }) {
   const [saved, setSaved] = useState(initial);
   const [reminders, setReminders] = useState(initial.reminders_enabled);
   const [morning, setMorning] = useState(displayTime(initial.morning_reminder_time));
@@ -65,6 +66,7 @@ function PreferencesForm({
   const [saveError, setSaveError] = useState('');
   const [clearError, setClearError] = useState('');
   const [savedMessage, setSavedMessage] = useState(false);
+  const [permissionNotice, setPermissionNotice] = useState(false);
   const [clearedMessage, setClearedMessage] = useState(false);
   const writing = useRef(false);
   const changesPending = reminders !== saved.reminders_enabled || history !== saved.use_history ||
@@ -98,6 +100,11 @@ function PreferencesForm({
       setReminders(current.reminders_enabled);
       setMorning(displayTime(current.morning_reminder_time));
       setHistory(current.use_history);
+      const sync = await reconcileNotifications(
+        { accountId, nowMs: Date.now(), preferences: current },
+        { requestPermission: current.reminders_enabled },
+      );
+      setPermissionNotice(current.reminders_enabled && !sync.permitted);
       setSavedMessage(true);
     } catch (failure) {
       if (!isCanceled(failure)) setSaveError(actionError(failure, 'Could not save your settings. Try again.'));
@@ -140,6 +147,7 @@ function PreferencesForm({
       </View>
       {!!saveError && <StudyMessage alert>{saveError}</StudyMessage>}
       {savedMessage && <StudyMessage>Settings saved.</StudyMessage>}
+      {permissionNotice && <StudyMessage>Notification permission is off on this device. Manual tracking still works.</StudyMessage>}
       <StudyButton label={busy === 'save' ? 'Saving settings…' : 'Save settings'} disabled={locked || !changesPending}
         onPress={() => void save()} />
       {confirmClear ? (

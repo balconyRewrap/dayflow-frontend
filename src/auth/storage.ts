@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 
 import { isToken } from '../api/account';
 import { apiOrigin, isRecord } from '../api/client';
+import { cancelAllDayFlowNotifications } from '../notifications/scheduler';
 
 const key = 'dayflow.auth.refresh.v1';
 const pendingReportKey = 'dayflow.study.pending-report.v1';
@@ -75,6 +76,7 @@ export function createRefreshStorage(origin: string): RefreshStorage {
     },
     write: (refresh) => SecureStore.setItemAsync(key, JSON.stringify({ origin, refresh })),
     async clear() {
+      await cancelAllDayFlowNotifications();
       await pendingReport.clear();
       await SecureStore.deleteItemAsync(key);
       if (pendingLogout.exists) pendingLogout.delete();
