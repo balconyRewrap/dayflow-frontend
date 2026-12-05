@@ -377,6 +377,9 @@ paths:
           description: ''
     delete:
       operationId: me_destroy
+      description: Permanently delete the authenticated account and its data. Send
+        an application/json body with confirm set to true and password set to the
+        current account password.
       tags:
       - me
       security:
@@ -698,13 +701,13 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TransitionInput'
+              $ref: '#/components/schemas/CancelInput'
           application/x-www-form-urlencoded:
             schema:
-              $ref: '#/components/schemas/TransitionInput'
+              $ref: '#/components/schemas/CancelInput'
           multipart/form-data:
             schema:
-              $ref: '#/components/schemas/TransitionInput'
+              $ref: '#/components/schemas/CancelInput'
         required: true
       security:
       - jwtAuth: []
@@ -736,13 +739,13 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/TransitionInput'
+              $ref: '#/components/schemas/FinishInput'
           application/x-www-form-urlencoded:
             schema:
-              $ref: '#/components/schemas/TransitionInput'
+              $ref: '#/components/schemas/FinishInput'
           multipart/form-data:
             schema:
-              $ref: '#/components/schemas/TransitionInput'
+              $ref: '#/components/schemas/FinishInput'
         required: true
       security:
       - jwtAuth: []
@@ -858,13 +861,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/StartInput'
+              $ref: '#/components/schemas/SelfReportInput'
           application/x-www-form-urlencoded:
             schema:
-              $ref: '#/components/schemas/StartInput'
+              $ref: '#/components/schemas/SelfReportInput'
           multipart/form-data:
             schema:
-              $ref: '#/components/schemas/StartInput'
+              $ref: '#/components/schemas/SelfReportInput'
+        required: true
       security:
       - jwtAuth: []
       responses:
@@ -1277,6 +1281,23 @@ components:
       - suggested_budgets
       - tasks
       - timezone
+    CancelInput:
+      type: object
+      properties:
+        session_revision:
+          type: integer
+          minimum: 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: Optional offset timestamp within five minutes before server
+            time or 30 seconds ahead. Admission also requires chronological session
+            events.
+        reason:
+          type: string
+          maxLength: 1000
+      required:
+      - session_revision
     CandidateOutput:
       type: object
       properties:
@@ -1445,6 +1466,39 @@ components:
       required:
       - base_revision
       - blocks
+    FinishInput:
+      type: object
+      properties:
+        outcome:
+          $ref: '#/components/schemas/OutcomeEnum'
+        remaining_minutes:
+          type: integer
+          maximum: 14400
+          minimum: 0
+          nullable: true
+        preserve_remaining:
+          type: boolean
+          description: When true, snapshot the task's current remaining minutes at
+            commit. Use for an open task and omit remaining_minutes.
+        session_revision:
+          type: integer
+          minimum: 1
+        occurred_at:
+          type: string
+          format: date-time
+          description: Optional offset timestamp within five minutes before server
+            time or 30 seconds ahead. Admission also requires chronological session
+            events.
+        reason:
+          type: string
+          maxLength: 1000
+        reported_load:
+          $ref: '#/components/schemas/CognitiveLoad'
+        energy:
+          $ref: '#/components/schemas/LowNormalHigh'
+      required:
+      - outcome
+      - session_revision
     GenerateInput:
       type: object
       properties:
@@ -1564,6 +1618,16 @@ components:
     NullEnum:
       enum:
       - null
+    OutcomeEnum:
+      enum:
+      - session_finished
+      - task_completed
+      - incomplete
+      type: string
+      description: |-
+        * `session_finished` - session_finished
+        * `task_completed` - task_completed
+        * `incomplete` - incomplete
     PaginatedTaskList:
       type: object
       required:
@@ -2098,6 +2162,48 @@ components:
         * `at_risk` - at_risk
         * `insufficient_information` - insufficient_information
         * `no_known_time_conflict` - no_known_time_conflict
+    SelfReportInput:
+      type: object
+      properties:
+        outcome:
+          $ref: '#/components/schemas/OutcomeEnum'
+        remaining_minutes:
+          type: integer
+          maximum: 14400
+          minimum: 0
+          nullable: true
+        preserve_remaining:
+          type: boolean
+          description: When true, snapshot the task's current remaining minutes at
+            commit. Use for an open task and omit remaining_minutes.
+        task_id:
+          type: string
+          format: uuid
+        plan_id:
+          type: string
+          format: uuid
+        block_id:
+          type: string
+          format: uuid
+        reported_load:
+          $ref: '#/components/schemas/CognitiveLoad'
+        energy:
+          $ref: '#/components/schemas/LowNormalHigh'
+        reason:
+          type: string
+          maxLength: 1000
+        active_minutes:
+          type: integer
+          maximum: 1440
+          minimum: 1
+        work_date:
+          type: string
+          format: date
+          description: Local date when the work occurred. Defaults to the block date
+            or today.
+      required:
+      - active_minutes
+      - outcome
     SessionOutput:
       type: object
       properties:

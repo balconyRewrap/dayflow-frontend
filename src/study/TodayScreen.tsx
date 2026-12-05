@@ -97,6 +97,7 @@ export function TodayScreen({ account, session }: { account: Account; session: S
       </View>
       <StudyButton label="Availability and check-in" onPress={() => router.push('/day-setup')} />
       <StudyButton label="Plan a day" onPress={() => router.push('/plan')} />
+      <StudyButton label="Study session" onPress={() => router.push('/execution')} />
       <StudyButton label="Assistant" secondary onPress={() => router.push('/assistant')} />
       {view.status === 'loading' && <StudyLoading label="Loading today’s briefing…" />}
       {view.status === 'error' && <>
@@ -139,11 +140,15 @@ function BriefingContent({
         <Heading>Confirmed schedule</Heading>
         {plan.id === null ? <StudyMessage>No confirmed plan for today.</StudyMessage> : <>
           <StudyMessage>{studyMinutes} min planned study · {focusMinutes} min high-focus</StudyMessage>
-          {plan.replan_needed && <StudyMessage alert>The confirmed plan may need review after recent changes.</StudyMessage>}
+          {plan.replan_needed && <>
+            <StudyMessage alert>The confirmed plan may need review after recent changes.</StudyMessage>
+            <StudyButton label="Review replan" secondary
+              onPress={() => router.push({ pathname: '/plan', params: { replanDate: date } })} />
+          </>}
           {sortedBlocks.length === 0 && <StudyMessage>No blocks in the confirmed plan.</StudyMessage>}
           {progressUnavailable && <StudyMessage>Block progress is unavailable.</StudyMessage>}
           {sortedBlocks.map((block) => (
-            <TimelineBlock key={block.id} block={block} timezone={plan.timezone} progress={progressByBlock.get(block.id)} />
+            <TimelineBlock key={block.id} block={block} planId={plan.id} timezone={plan.timezone} progress={progressByBlock.get(block.id)} />
           ))}
         </>}
       </View>
@@ -181,11 +186,12 @@ function blockMinutes(block: PlanBlock) {
 }
 
 function TimelineBlock({
-  block, timezone, progress,
-}: { block: PlanBlock; timezone: string; progress?: TimelineProgress['blocks'][number] }) {
+  block, planId, timezone, progress,
+}: { block: PlanBlock; planId: string | null; timezone: string; progress?: TimelineProgress['blocks'][number] }) {
   const start = toLocalDateTime(block.start, timezone);
   const end = toLocalDateTime(block.end, timezone);
   const matchingProgress = progress?.task_id === block.task_id ? progress : undefined;
+  const taskId = block.task_id;
 
   return (
     <View style={styles.row}>
@@ -199,6 +205,8 @@ function TimelineBlock({
         <StudyMessage>Started after the scheduled time.</StudyMessage>
       )}
       {matchingProgress?.planned_after_deadline && <StudyMessage>Scheduled to end after the task deadline.</StudyMessage>}
+      {block.kind === 'study' && planId && taskId && <StudyButton label={`Open study block · ${start.time}`} secondary
+        onPress={() => router.push({ pathname: '/execution', params: { taskId, planId, blockId: block.id } })} />}
     </View>
   );
 }
@@ -236,6 +244,8 @@ function TaskRow({ task, timezone }: { task: StudyTask; timezone: string }) {
       <Text style={styles.rowTitle}>{task.title}</Text>
       <StudyMessage>{task.remaining_minutes == null ? 'Remaining time unknown' : `${task.remaining_minutes} min remaining`}</StudyMessage>
       {deadline && <StudyMessage>Due {deadline.date} at {deadline.time}</StudyMessage>}
+      <StudyButton label={`Study · ${task.title}`} secondary
+        onPress={() => router.push({ pathname: '/execution', params: { taskId: task.id } })} />
     </View>
   );
 }

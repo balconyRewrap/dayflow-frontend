@@ -105,6 +105,28 @@ export class Session {
     if (this.snapshot.status === 'cleanupFailed') await this.clearStorage();
   }
 
+  readPendingStudyReport(accountId: string): Promise<string | null> {
+    return this.withAccountStorage(accountId, async () => this.storage.pendingReport?.read(accountId) ?? null);
+  }
+
+  reservePendingStudyReport(accountId: string, report: string): Promise<boolean> {
+    return this.withAccountStorage(accountId, async () => {
+      const storage = this.storage.pendingReport;
+      if (!storage) throw new SessionStorageError();
+      const existing = await storage.read(accountId);
+      if (existing !== null) return existing === report;
+      await storage.write(accountId, report);
+      return true;
+    });
+  }
+
+  clearPendingStudyReport(accountId: string, report: string): Promise<void> {
+    return this.withAccountStorage(accountId, async () => {
+      const storage = this.storage.pendingReport;
+      if (storage && await storage.read(accountId) === report) await storage.clear();
+    });
+  }
+
   async request<T>(operation: ApiOperation<T>): Promise<T> {
     const scope = this.scope;
     if (this.snapshot.status !== 'signedIn') throw new ApiError('canceled');
@@ -292,6 +314,19 @@ export class Session {
       throw new SessionStorageError();
     });
     this.storageQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
+  private async withAccountStorage<T>(accountId: string, action: () => Promise<T>): Promise<T> {
+    const scope = this.scope;
+    if (this.snapshot.status !== 'signedIn' || this.snapshot.account.id !== accountId) {
+      throw new ApiError('canceled');
+    }
+    const result = await this.runStorage(() => {
+      this.assertCurrent(scope);
+      return action();
+    });
+    this.assertCurrent(scope);
     return result;
   }
 

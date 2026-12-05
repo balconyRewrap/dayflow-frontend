@@ -19,8 +19,8 @@ export type PlanCandidate = {
   risks: DeadlineRisk[];
   strategy?: string;
   explanation?: string;
-  diff?: { added: string[]; removed: string[]; moved: string[] };
   estimate_suggestion?: EstimateSuggestion;
+  diff?: { added: string[]; removed: string[]; moved: string[] };
 };
 
 export type PlanProposal = {
@@ -87,10 +87,10 @@ function decodeCandidate(value: unknown): PlanCandidate {
   return {
     id: value.id, blocks, study_minutes: value.study_minutes, high_focus_minutes: value.high_focus_minutes,
     strategy: value.strategy, explanation: value.explanation,
-    diff: value.diff === undefined ? undefined : decodeDiff(value.diff),
     unallocated: value.unallocated?.map(decodeUnallocated) ?? [],
     risks: value.risks?.map(decodeRisk) ?? [],
     estimate_suggestion: value.estimate_suggestion === undefined ? undefined : decodeEstimate(value.estimate_suggestion),
+    diff: value.diff === undefined || value.diff === null ? undefined : decodeDiff(value.diff),
   };
 }
 
@@ -140,6 +140,9 @@ export function createPlansApi(client: ApiClient) {
     }),
     generate: (body: PlanRequest) => client.request({
       path: '/plans/generate', method: 'POST', body, decode: (value) => decodeGeneration(value, body.date),
+    }),
+    replan: (body: PlanRequest) => client.request({
+      path: '/plans/replan', method: 'POST', body, decode: (value) => decodeGeneration(value, body.date),
     }),
     draft: (date: string, body: DraftInput, idempotencyKey: string) => client.request({
       path: `/plans/${date}/drafts`, method: 'POST', body, idempotencyKey,
