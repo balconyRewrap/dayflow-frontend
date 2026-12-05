@@ -21,11 +21,12 @@ function planningDates(today: string) {
   });
 }
 
-export function PlanScreen({ account, session }: { account: Account; session: Session }) {
+export function PlanScreen({ account, session, replanDate }: { account: Account; session: Session; replanDate?: string }) {
   const timezone = account.timezone || deviceTimeZone();
   const [today, setToday] = useState(() => todayInTimeZone(timezone));
-  const [date, setDate] = useState(today);
+  const [date, setDate] = useState(() => planningDates(today).find(({ value }) => value === replanDate)?.value ?? today);
   const [busy, setBusy] = useState(false);
+  const replan = date === replanDate;
   usePreventRemove(busy);
 
   useEffect(() => {
@@ -45,11 +46,11 @@ export function PlanScreen({ account, session }: { account: Account; session: Se
   }, [timezone]);
 
   return (
-    <StudyPage title="Plan">
+    <StudyPage title={replan ? 'Replan remaining study' : 'Plan'}>
       <StudyButton label="Back to Today" secondary disabled={busy} onPress={() => router.dismissTo('/')} />
       <StudyChoice label={`Plan date · ${timezone}`} value={date} options={planningDates(today)}
         onChange={setDate} disabled={busy} />
-      <PlanningDay key={date} date={date} today={today} timezone={timezone} session={session}
+      <PlanningDay key={date} date={date} today={today} timezone={timezone} session={session} replan={replan}
         busy={busy} setBusy={setBusy} />
     </StudyPage>
   );
@@ -88,9 +89,9 @@ function draftKey(): string {
 }
 
 function PlanningDay({
-  date, today, timezone, session, busy, setBusy,
+  date, today, timezone, session, busy, setBusy, replan,
 }: {
-  date: string; today: string; timezone: string; session: Session; busy: boolean; setBusy: (value: boolean) => void;
+  date: string; today: string; timezone: string; session: Session; busy: boolean; setBusy: (value: boolean) => void; replan: boolean;
 }) {
   const plans = useMemo(() => createPlansApi(session), [session]);
   const day = useMemo(() => createBriefingApi(session), [session]);
@@ -252,9 +253,10 @@ function PlanningDay({
                 reload();
               })} />
           </>}
-          {consent && <StudyButton label={busy ? 'Working…' : 'Generate AI draft'} disabled={busy || wrongDay}
+          {consent && <StudyButton label={busy ? 'Working…' : replan ? 'Generate replan draft' : 'Generate AI draft'} disabled={busy || wrongDay}
             onPress={() => void mutate('generate', async () => {
-              const result = await plans.generate({ date, base_revision: revision });
+              const request = { date, base_revision: revision };
+              const result = await (replan ? plans.replan(request) : plans.generate(request));
               if (result.kind === 'proposal') review(result.proposal, revision);
               else setNotice(result.message || 'Review your tasks, free time and check-in or make a manual draft.');
             })} />}
@@ -296,6 +298,9 @@ function PlanningDay({
           <StudyChoice label="Plan alternatives" value={candidateId}
             options={proposal.candidates.map((option, index) => ({ value: option.id, label: candidateLabel(option, index) }))}
             disabled={busy || closed || confirmation !== null} onChange={(id) => { setCandidateId(id); setError(''); }} />
+          {replan && candidate.diff && <StudyMessage>
+            Blocks added · {candidate.diff.added.length} · moved · {candidate.diff.moved.length} · removed · {candidate.diff.removed.length}
+          </StudyMessage>}
           <CandidateDetails key={candidate.id} candidate={candidate} briefing={briefing}
             timezone={proposal.timezone} session={session} />
           {!!preview?.lateTaskIds.length && <StudyMessage alert>Confirmation includes the late blocks you approved. The task deadlines stay the same.</StudyMessage>}
