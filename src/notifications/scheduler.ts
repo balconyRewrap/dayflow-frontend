@@ -343,14 +343,25 @@ export function isStaleNotificationAction(
 ): boolean {
   if (parsed.accountId !== context.accountId) return true;
   if (parsed.kind !== 'study') return false;
+  if (context.currentPlanId && parsed.planId && parsed.planId !== context.currentPlanId) {
+    return true;
+  }
   if (context.currentPlanId && parsed.planId && parsed.planId === context.currentPlanId &&
       context.currentPlanRevision !== undefined && parsed.planRevision !== undefined &&
       parsed.planRevision < context.currentPlanRevision) {
     return true;
   }
-  if (parsed.sessionId && context.currentSession && parsed.sessionId === context.currentSession.id &&
-      parsed.sessionRevision !== undefined && parsed.sessionRevision < context.currentSession.session_revision) {
-    return true;
+  if (parsed.sessionId) {
+    if (!context.currentSession || parsed.sessionId !== context.currentSession.id) return true;
+    if (parsed.sessionRevision !== undefined && parsed.sessionRevision < context.currentSession.session_revision) {
+      return true;
+    }
+  }
+  if (context.currentSession) {
+    if (parsed.taskId && parsed.taskId !== context.currentSession.task_id) return true;
+    if (parsed.blockId && context.currentSession.block_id && parsed.blockId !== context.currentSession.block_id) {
+      return true;
+    }
   }
   return false;
 }

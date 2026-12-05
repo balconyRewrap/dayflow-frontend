@@ -1,5 +1,5 @@
 import type { ActivePlan, TimelineProgress } from '../api/briefing';
-import type { StudySession } from '../api/execution';
+import { createExecutionApi, type StudySession } from '../api/execution';
 import { createPreferencesApi, type Preferences } from '../api/preferences';
 import type { Session } from '../auth/session';
 import { reconcileNotifications } from './scheduler';
@@ -24,13 +24,23 @@ export async function syncNotificationsForPlan(
       return null;
     }
   }
+
+  let studySession = context.studySession;
+  if (studySession === undefined && context.plan?.id) {
+    try {
+      studySession = await createExecutionApi(session).current();
+    } catch {
+      studySession = null;
+    }
+  }
+
   return reconcileNotifications({
     accountId,
     nowMs: Date.now(),
     preferences,
     plan: context.plan,
     progress: context.progress,
-    session: context.studySession,
+    session: studySession,
     taskTitles: context.taskTitles,
   }, { requestPermission: context.requestPermission });
 }
