@@ -133,7 +133,7 @@ it('consents, retries failed transcription, and sends only the edited transcript
   await press('Allow external AI processing');
   await press('Record voice');
   await screen.findByText(/Recording ·/);
-  expect(recorder.record).toHaveBeenCalledWith({ forDuration: 55 });
+  expect(recorder.record).toHaveBeenCalledWith({ forDuration: 300 });
   await press('Stop recording');
   expect(uploads).not.toHaveBeenCalled();
   await press('Transcribe recording');

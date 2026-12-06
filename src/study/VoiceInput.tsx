@@ -10,8 +10,8 @@ import { ApiError } from '../api/client';
 import { StudyButton, StudyMessage } from './ui';
 import { discardVoiceFile, newVoiceFile } from './voiceFiles';
 
-const maxDuration = 55;
-const maxBytes = 5 * 1024 * 1024;
+const maxDuration = 300;
+const maxBytes = 25 * 1024 * 1024;
 const nativeAudio: { AudioRecorder: new (options: RecordingOptions) => AudioRecorder } = AudioModule;
 type Phase = 'permission' | 'preparing' | 'recording' | 'stopping' | 'ready' | 'uploading';
 type Capture = {
