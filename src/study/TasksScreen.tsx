@@ -7,13 +7,14 @@ import { ApiError } from '../api/client';
 import {
   createStudyApi,
   type CognitiveLoad,
+  type DailySeriesInput,
   type StudyPriority,
   type StudyStatus,
   type StudyTask,
   type TaskFields,
 } from '../api/study';
 import type { Session } from '../auth/session';
-import { isCalendarDate, toApiInstant, toLocalDateTime } from '../lib/datetime';
+import { isCalendarDate, toApiInstant, todayInTimeZone, toLocalDateTime } from '../lib/datetime';
 import { deviceTimeZone, isCanceled, parseInteger } from './formValues';
 import {
   StudyButton, StudyChoice, StudyField, StudyLoading, StudyMessage, StudyPage,
@@ -38,6 +39,21 @@ const statusOptions: { value: StudyStatus | 'all'; label: string }[] = [
   { value: 'completed', label: 'Completed' },
   { value: 'archived', label: 'Archived' },
 ];
+
+const repeatOptions = [
+  { value: 'once', label: 'One-time' },
+  { value: 'daily', label: 'Daily series' },
+] as const;
+
+const weekdayOptions = [
+  { value: 1, label: 'Mon' },
+  { value: 2, label: 'Tue' },
+  { value: 3, label: 'Wed' },
+  { value: 4, label: 'Thu' },
+  { value: 5, label: 'Fri' },
+  { value: 6, label: 'Sat' },
+  { value: 7, label: 'Sun' },
+] as const;
 
 export function TasksScreen({ account, session }: { account: Account; session: Session }) {
   const api = useMemo(() => createStudyApi(session), [session]);
@@ -115,18 +131,25 @@ export function TasksScreen({ account, session }: { account: Account; session: S
     }
   }
 
-  async function saveTask(fields: TaskFields) {
+  async function saveTask(fields: TaskFields, dailySeries?: DailySeriesInput) {
     if (mutating.current) return;
     mutating.current = true;
     setActionBusy(true);
     setActionError('');
     setNotice('');
     try {
-      if (editorTask) await api.updateTask(editorTask.id, fields);
-      else await api.createTask(fields);
-      setEditorTask(undefined);
-      setNotice(editorTask ? 'Task updated.' : 'Task created.');
-      reload();
+      if (dailySeries) {
+        const created = await api.createDailySeries(dailySeries);
+        setTasks((current) => [...created, ...current]);
+        setEditorTask(undefined);
+        setNotice(`Created ${created.length} daily tasks.`);
+      } else {
+        if (editorTask) await api.updateTask(editorTask.id, fields);
+        else await api.createTask(fields);
+        setEditorTask(undefined);
+        setNotice(editorTask ? 'Task updated.' : 'Task created.');
+        reload();
+      }
     } finally {
       mutating.current = false;
       setActionBusy(false);
@@ -265,10 +288,11 @@ function TaskEditor({
   task: StudyTask | null;
   account: Account;
   busy: boolean;
-  onSave: (fields: TaskFields) => Promise<void>;
+  onSave: (fields: TaskFields, dailySeries?: DailySeriesInput) => Promise<void>;
   onCancel: () => void;
 }) {
   const timezone = account.timezone || deviceTimeZone();
+  const today = todayInTimeZone(timezone);
   const initialDeadline = task?.deadline ? toLocalDateTime(task.deadline, timezone) : null;
   const [title, setTitle] = useState(task?.title ?? '');
   const [description, setDescription] = useState(task?.description ?? '');
@@ -282,6 +306,9 @@ function TaskEditor({
   );
   const [deadlineDate, setDeadlineDate] = useState(initialDeadline?.date ?? '');
   const [deadlineTime, setDeadlineTime] = useState(initialDeadline?.time ?? '');
+  const [repeatMode, setRepeatMode] = useState<'once' | 'daily'>('once');
+  const [startDate, setStartDate] = useState(today);
+  const [weekdays, setWeekdays] = useState<number[]>([]);
   const [allowSplit, setAllowSplit] = useState(task?.allow_split ?? true);
   const [error, setError] = useState('');
   const [fieldError, setFieldError] = useState('');
@@ -310,6 +337,34 @@ function TaskEditor({
       setFieldError('Remaining minutes must be a whole number from 0 to 14,400.');
       return;
     }
+    if (!task && repeatMode === 'daily') {
+      if (!isCalendarDate(startDate) || startDate < today) {
+        setFieldError('Enter a valid start date in YYYY-MM-DD format (today or later).');
+        return;
+      }
+      const series: DailySeriesInput = {
+        start_date: startDate,
+        ...(weekdays.length > 0 && weekdays.length < 7 ? { weekdays: [...weekdays].sort((a, b) => a - b) } : {}),
+        title: cleanTitle,
+        description: description.trim(),
+        subject: subject.trim(),
+        activity_type: activityType.trim(),
+        estimate_minutes: parsedEstimate,
+        priority,
+        load,
+        allow_split: allowSplit,
+      };
+      submitting.current = true;
+      try {
+        await onSave(series, series);
+      } catch (failure) {
+        if (!isCanceled(failure)) setError(requestError(failure));
+      } finally {
+        submitting.current = false;
+      }
+      return;
+    }
+
     if (Boolean(deadlineDate) !== Boolean(deadlineTime)) {
       setFieldError('Enter both a deadline date and time, or leave both empty.');
       return;
@@ -359,6 +414,43 @@ function TaskEditor({
     <StudyPage title={task ? 'Edit task' : 'New task'}>
       <StudyButton label="Cancel" secondary onPress={onCancel} disabled={busy} />
       <StudyField label="Title" value={title} onChangeText={setTitle} maxLength={200} editable={!busy} />
+      {!task && (
+        <StudyChoice
+          label="Repeat"
+          options={repeatOptions}
+          value={repeatMode}
+          onChange={setRepeatMode}
+          disabled={busy}
+        />
+      )}
+      {!task && repeatMode === 'daily' && (
+        <>
+          <StudyField
+            label="Start date (YYYY-MM-DD)"
+            value={startDate}
+            onChangeText={setStartDate}
+            placeholder={today}
+            editable={!busy}
+          />
+          <View style={editorStyles.weekdays}>
+            {weekdayOptions.map((day) => {
+              const selected = weekdays.includes(day.value);
+              return (
+                <StudyButton
+                  key={day.value}
+                  label={selected ? `${day.label} ✓` : day.label}
+                  secondary={!selected}
+                  disabled={busy}
+                  onPress={() => setWeekdays((current) =>
+                    current.includes(day.value) ? current.filter((d) => d !== day.value) : [...current, day.value],
+                  )}
+                />
+              );
+            })}
+          </View>
+          <StudyMessage>Leave weekdays unselected to repeat every day.</StudyMessage>
+        </>
+      )}
       <StudyField
         label="Description"
         value={description}
@@ -433,4 +525,8 @@ const cardStyles = StyleSheet.create({
   card: { gap: 10, padding: 16, borderRadius: 14, backgroundColor: '#fff' },
   heading: { color: '#17283e', fontSize: 18, fontWeight: '700' },
   line: { color: '#33465e', fontSize: 14 },
+});
+
+const editorStyles = StyleSheet.create({
+  weekdays: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
 });

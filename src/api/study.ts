@@ -175,6 +175,11 @@ function decodeNullableUri(value: unknown): string | null {
   return protocolError();
 }
 
+export type DailySeriesInput = Omit<TaskFields, 'deadline' | 'remaining_minutes'> & {
+  start_date: string;
+  weekdays?: number[];
+};
+
 export function createStudyApi(client: ApiClient) {
   return {
     task: (id: string) => client.request({
@@ -195,6 +200,15 @@ export function createStudyApi(client: ApiClient) {
     },
     createTask: (body: TaskFields) => client.request({
       path: '/tasks', method: 'POST', body, decode: decodeStudyTask,
+    }),
+    createDailySeries: (body: DailySeriesInput) => client.request({
+      path: '/tasks/daily-series',
+      method: 'POST',
+      body,
+      decode(value) {
+        if (!Array.isArray(value)) return protocolError();
+        return value.map(decodeStudyTask);
+      },
     }),
     updateTask: async (id: string, body: Partial<TaskFields>) => client.request({
       path: taskPath(id), method: 'PATCH', body, decode: decodeStudyTask,
