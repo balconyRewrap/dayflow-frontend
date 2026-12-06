@@ -26,6 +26,11 @@ const fieldLabels: Record<string, string> = {
   priority: 'Priority',
   load: 'Cognitive load',
   allow_split: 'Splitting allowed',
+  start_date: 'Start date',
+  weekdays: 'Weekdays',
+  local_time: 'Local time',
+  start_time: 'Start time',
+  duration_minutes: 'Duration (min)',
   energy: 'Energy',
   high_focus_minutes: 'High-focus time (min)',
   free: 'Available windows',
@@ -37,10 +42,16 @@ function localTime(instant: string, timezone: string): string {
   return `${date} ${time}`;
 }
 
+const weekdayNames = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
 function fieldText(key: string, value: FieldValue, timezone: string): string {
   if (Array.isArray(value)) {
-    return value.length ? value.map(({ start, end }) =>
-      `${localTime(start, timezone)} to ${localTime(end, timezone)}`).join('\n') : 'None';
+    if (!value.length) return 'None';
+    if (typeof value[0] === 'number') {
+      return (value as number[]).map((day) => weekdayNames[day - 1] ?? String(day)).join(', ');
+    }
+    return (value as { start: string; end: string }[]).map(({ start, end }) =>
+      `${localTime(start, timezone)} to ${localTime(end, timezone)}`).join('\n');
   }
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (key === 'deadline' && typeof value === 'string') return localTime(value, timezone);
@@ -50,9 +61,12 @@ function fieldText(key: string, value: FieldValue, timezone: string): string {
 function ChangeSummary({ change, task, timezone }: {
   change: ProposedChange; task?: StudyTask; timezone: string;
 }) {
-  const labels = {
+  const labels: Record<ProposedChange['kind'], string> = {
     create_task: 'Create task',
+    create_daily_series: 'Create daily series',
     update_task: task ? `Update task · ${task.title}` : 'Update task · title unavailable',
+    archive_task: task ? `Archive task · ${task.title}` : 'Archive task',
+    delete_task: task ? `Delete task · ${task.title}` : 'Delete task',
     check_in: 'Update check-in',
     availability: 'Replace availability',
   };

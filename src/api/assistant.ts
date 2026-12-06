@@ -11,8 +11,15 @@ export type AssistantInput = {
 };
 
 type ProposedWindow = { start: string; end: string };
-type ChangeValue = string | number | boolean | ProposedWindow[];
-type ChangeKind = 'create_task' | 'update_task' | 'check_in' | 'availability';
+type ChangeValue = string | number | boolean | number[] | ProposedWindow[];
+type ChangeKind =
+  | 'create_task'
+  | 'create_daily_series'
+  | 'update_task'
+  | 'archive_task'
+  | 'delete_task'
+  | 'check_in'
+  | 'availability';
 type AssistantChange = {
   kind: ChangeKind;
   id: string | null;
@@ -41,7 +48,17 @@ const taskFields = {
 
 const fieldsByKind: Record<ChangeKind, Record<string, (value: unknown) => boolean>> = {
   create_task: taskFields,
+  create_daily_series: {
+    ...taskFields,
+    start_date: isString,
+    weekdays: isWeekdayList,
+    local_time: isString,
+    start_time: isString,
+    duration_minutes: isNonnegativeInteger,
+  },
   update_task: taskFields,
+  archive_task: { title: isString },
+  delete_task: { title: isString },
   check_in: {
     energy: taskFields.priority,
     high_focus_minutes: isNonnegativeInteger,
@@ -51,6 +68,11 @@ const fieldsByKind: Record<ChangeKind, Record<string, (value: unknown) => boolea
     busy: isWindowList,
   },
 };
+
+function isWeekdayList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 7 &&
+    value.every((day) => Number.isInteger(day) && day >= 1 && day <= 7);
+}
 
 function isString(value: unknown): value is string {
   return typeof value === 'string';
